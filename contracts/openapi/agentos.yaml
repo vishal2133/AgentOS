@@ -1,0 +1,501 @@
+openapi: 3.0.3
+info:
+  title: AgentOS control plane
+  version: 0.1.0
+components:
+  schemas:
+    RunStatus:
+      type: string
+      enum: [queued, running, waiting_approval, retry_wait, completed, failed, cancelled]
+    AgentFields:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1, maxLength: 80}
+        instructions: {type: string, minLength: 1, maxLength: 3000}
+        model_config:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          properties:
+            provider: {type: string, enum: [ollama]}
+            model: {type: string, enum: ['qwen3:4b']}
+        limits:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          properties:
+            max_iterations: {type: integer, minimum: 1, maximum: 10}
+            max_tool_calls: {type: integer, minimum: 0, maximum: 15}
+            timeout_seconds: {type: integer, minimum: 1, maximum: 180}
+            token_budget: {type: integer, minimum: 1, maximum: 32768}
+            max_retries: {type: integer, minimum: 0, maximum: 3}
+    AgentCreate:
+      allOf:
+        - {$ref: '#/components/schemas/AgentFields'}
+        - type: object
+          required: [name, instructions]
+    Agent:
+      type: object
+      required: [id, name, instructions, model_config, limits, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        instructions: {type: string}
+        model_config: {$ref: '#/components/schemas/AgentFields/properties/model_config'}
+        limits: {$ref: '#/components/schemas/AgentFields/properties/limits'}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    AgentList:
+      type: object
+      required: [agents]
+      properties:
+        agents:
+          type: array
+          items: {$ref: '#/components/schemas/Agent'}
+  securitySchemes:
+    session:
+      type: http
+      scheme: bearer
+    apiKey:
+      type: http
+      scheme: bearer
+  responses:
+    unauthorized:
+      description: Invalid or expired credential
+    forbidden:
+      description: Insufficient permission
+security:
+  - session: []
+paths:
+  /v1/tools:
+    get:
+      summary: List versioned tools and input schemas
+      description: Operator session or tools:read.
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        '200':
+          description: Tool registry
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tools]
+                properties:
+                  tools:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, version, description, enabled, parameters]
+                      properties:
+                        name: {type: string}
+                        version: {type: integer}
+                        description: {type: string}
+                        enabled: {type: boolean}
+                        parameters: {type: object}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+  /v1/tools/{name}:
+    patch:
+      summary: Enable or disable an installed tool globally
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled]
+              properties:
+                enabled: {type: boolean}
+      responses:
+        '204': {description: Updated}
+        '400': {description: Invalid flag}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '404': {description: Unknown tool}
+  /v1/agents/{id}/policies:
+    put:
+      summary: Replace the agent tool allowlist
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [allow]
+              properties:
+                allow:
+                  type: array
+                  uniqueItems: true
+                  maxItems: 16
+                  items: {type: string, enum: [check_health]}
+      responses:
+        '204': {description: Policy replaced}
+        '400': {description: Invalid policy or disabled tool}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '404': {description: Agent unavailable}
+  /v1/agents/{id}/runs:
+    post:
+      summary: Queue a run with an agent snapshot
+      description: Operator session or runs:submit. Reuse a key per owner for retries of the same agent and input.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - name: Idempotency-Key
+          in: header
+          schema: {type: string, pattern: '^[a-zA-Z0-9._:-]{1,128}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [task]
+              additionalProperties: false
+              properties:
+                task: {type: string, minLength: 1}
+                context: {type: object, nullable: true}
+      responses:
+        '202':
+          description: Committed submission or matching retry
+          headers:
+            Location: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [run_id, status, status_url]
+                properties:
+                  run_id: {type: string, format: uuid}
+                  status: {$ref: '#/components/schemas/RunStatus'}
+                  status_url: {type: string}
+        '400': {description: Invalid submission}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '404': {description: Agent unavailable}
+        '409': {description: Idempotency key used for different work}
+        '503': {description: Submission could not be confirmed}
+  /v1/runs/{id}/events:
+    get:
+      summary: Read ordered execution metadata
+      description: Owner session or runs:read. Returns up to 50 events after the given sequence.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: after, in: query, schema: {type: integer, minimum: 0, maximum: 2147483647, default: 0}}
+      responses:
+        '200':
+          description: Ordered event page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events, next_after]
+                properties:
+                  next_after: {type: integer}
+                  events:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [sequence, kind, attempt, step, created_at]
+                      properties:
+                        sequence: {type: integer}
+                        kind: {type: string, enum: [queued, running, retry_wait, completed, failed, model_started, revision, retry, tools, tool_result, final]}
+                        attempt: {type: integer}
+                        step: {type: integer, nullable: true}
+                        created_at: {type: string, format: date-time}
+        '400': {description: Invalid cursor or ID}
+        '401': {description: Authentication required}
+        '403': {description: Missing scope}
+        '404': {description: Run unavailable}
+        '503': {description: Database unavailable}
+  /v1/runs/{id}/steps:
+    get:
+      summary: Read ordered checkpoint metadata with runs:read or an operator session
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: "Ordered steps with sequence, kind, elapsed_ms and created_at"}
+        '404': {description: Run unavailable}
+  /v1/runs/{id}/resume:
+    post:
+      summary: Requeue an interrupted run and invalidate its worker
+      security: [{session: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sequence]
+              properties:
+                sequence: {type: integer, minimum: 1, maximum: 64}
+      responses:
+        '202': {description: Queued}
+        '409': {description: Stale checkpoint or run unavailable for recovery}
+  /v1/runs/{id}/result:
+    get:
+      summary: Read the stored run outcome
+      description: Operator session or runs:result. The result is null until a worker finishes.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Current status and outcome
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, result]
+                properties:
+                  status: {$ref: '#/components/schemas/RunStatus'}
+                  result:
+                    type: object
+                    nullable: true
+                    properties:
+                      answer: {type: string}
+                      error: {type: string}
+                      usage:
+                        type: object
+                        additionalProperties: {type: integer, minimum: 0}
+        '400': {description: Invalid ID}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '404': {description: Run unavailable}
+        '503': {description: Database unavailable}
+  /v1/runs/{id}:
+    get:
+      summary: Read run status
+      description: Operator session or runs:read.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Run metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [run_id, agent_id, status, created_at, started_at, completed_at]
+                properties:
+                  run_id: {type: string, format: uuid}
+                  agent_id: {type: string, format: uuid}
+                  status: {$ref: '#/components/schemas/RunStatus'}
+                  created_at: {type: string, format: date-time}
+                  started_at: {type: string, format: date-time, nullable: true}
+                  completed_at: {type: string, format: date-time, nullable: true}
+        '400': {description: Invalid ID}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '404': {description: Run unavailable}
+        '503': {description: Database unavailable}
+  /v1/agents:
+    get:
+      summary: List agents
+      description: Requires an operator session or agents:read.
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        '200':
+          description: List agents
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentList'}
+        '400': {description: Invalid request}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '503': {description: Database unavailable}
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+        - {in: query, name: offset, schema: {type: integer, minimum: 0, default: 0}}
+    post:
+      summary: Create agent
+      description: Requires an operator session or agents:write.
+      security: [{session: []}, {apiKey: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AgentCreate'}
+      responses:
+        '201':
+          description: Create agent
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Agent'}
+        '400': {description: Invalid request}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '409': {description: Active name in use}
+        '503': {description: Database unavailable}
+  /v1/agents/{id}:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    get:
+      summary: Get agent
+      description: Requires an operator session or agents:read.
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        '200':
+          description: Get agent
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Agent'}
+        '400': {description: Invalid request}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '404': {description: Agent unavailable}
+        '503': {description: Database unavailable}
+    patch:
+      summary: Update agent
+      description: Requires an operator session or agents:write.
+      security: [{session: []}, {apiKey: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AgentFields'}
+      responses:
+        '200':
+          description: Update agent
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Agent'}
+        '400': {description: Invalid request}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '404': {description: Agent unavailable}
+        '409': {description: Active name in use}
+        '503': {description: Database unavailable}
+    delete:
+      summary: Archive agent
+      description: Requires an operator session or agents:write.
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        '204':
+          description: Archive agent
+        '400': {description: Invalid request}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '404': {description: Agent unavailable}
+        '503': {description: Database unavailable}
+  /v1/auth/login:
+    post:
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              additionalProperties: false
+              properties:
+                password: {type: string, format: password}
+      responses:
+        '200': {description: Bearer token and expires_at}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '429': {description: Login limit reached}
+  /v1/auth/logout:
+    post:
+      responses:
+        '204': {description: Current session ended}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+  /v1/auth/me:
+    get:
+      description: Requires a session or identity:read.
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        '200': {description: Owner UUID}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+  /v1/api-keys:
+    get:
+      description: Requires a session or keys:read.
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        '200': {description: Key metadata including revocation timestamps}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, scopes]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 80}
+                scopes:
+                  type: array
+                  uniqueItems: true
+                  minItems: 1
+                  description: agents:write requires agents:read in the same request.
+                  items: {type: string, enum: ['identity:read', 'keys:read', 'agents:read', 'agents:write', 'runs:submit', 'runs:read', 'runs:result', 'tools:read']}
+      responses:
+        '201': {description: One-time key and metadata}
+        '400': {description: Invalid name or scopes}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+  /v1/api-keys/{id}:
+    delete:
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '204': {description: Key revoked or already revoked}
+        '400': {description: Invalid UUID}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '404': {description: Key absent for this operator}
+  /ready:
+    get:
+      summary: Check database and identity table access
+      security: []
+      responses:
+        '200':
+          description: Database ready
+          content:
+            application/json:
+              example: {status: ready}
+        '503':
+          description: Database or schema unavailable
+          content:
+            application/json:
+              example: {status: unavailable}
+  /health:
+    get:
+      summary: Check HTTP server liveness
+      security: []
+      responses:
+        '200':
+          description: The server can handle requests.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]

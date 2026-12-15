@@ -1,0 +1,206 @@
+AGENTOS | DAYS 1-8 | 140 INTERVIEW QUESTIONS
+
+1. PROJECT AND ARCHITECTURE
+1. What problem does AgentOS solve for a developer?
+2. How would you explain AgentOS in 60 seconds?
+3. Which parts work today and which are planned?
+4. Trace one request from the client to the database.
+5. Why separate control and execution responsibilities?
+6. Why combine Go and Python instead of using one language?
+7. Why build a custom runtime instead of adopting an agent framework?
+8. What decisions keep the MVP local-first and single-user?
+9. Why keep the frontend, API and worker in a monorepo?
+10. What did you implement personally and how did you verify AI-generated code?
+
+2. DEVELOPMENT ENVIRONMENT AND DEPLOYMENT
+11. What does Docker Compose manage in AgentOS today?
+12. How do an image, container and volume differ?
+13. How does WSL 2 support your Windows workflow?
+14. Why bind development services to loopback?
+15. What do ports 18080, 15432, 5432 and 11434 represent?
+16. How does localhost change inside a container?
+17. What happens to PostgreSQL data when the container is recreated?
+18. When does the PostgreSQL initialization script run?
+19. Why can changing .env fail to rotate an existing database password?
+20. How would you reproduce the project on a clean laptop?
+
+3. GO FUNDAMENTALS
+21. How do go.mod and go.sum differ?
+22. How does a Go package become an executable?
+23. How does structural interface satisfaction work in Go?
+24. Why does the database interface accept both a pool and a transaction?
+25. When should you use a pointer receiver?
+26. What is the difference between a nil slice and an empty slice in JSON?
+27. How does defer behave on return, panic and log.Fatal?
+28. How do errors.Is and errors.As differ?
+29. How does a request context propagate cancellation?
+30. Why use a mutex for login attempts and a channel in the concurrency test?
+
+4. HTTP AND API DESIGN
+31. What does Chi add to net/http?
+32. How does middleware protect a handler?
+33. When does ResponseWriter commit the HTTP status?
+34. Why return 202 for submission and 201 for agent creation?
+35. How do 400, 401, 403, 404, 409, 429 and 503 differ here?
+36. Why include both Location and status_url?
+37. How do liveness and readiness differ during a database outage?
+38. What does a LIMIT 0 readiness query actually verify?
+39. Why configure separate header, read, write and idle timeouts?
+40. How would you detect drift between the OpenAPI contract and the handlers?
+
+5. POSTGRESQL AND DATA MODELLING
+41. Why choose PostgreSQL over MongoDB for this project?
+42. Draw the relationships between users, keys, agents, runs and jobs.
+43. What does the composite foreign key on agent_runs prevent?
+44. Does a unique run_id in jobs guarantee that every run has a job?
+45. When should a field use a typed column versus JSONB?
+46. How do JSONB comparisons handle object key order?
+47. Why use timestamptz for job availability?
+48. What are the trade-offs of random UUIDs as primary keys?
+49. How does the partial unique index support archived agent names?
+50. When can PostgreSQL use the jobs_ready index?
+
+6. DATABASE ACCESS AND TRANSACTIONS
+51. What does pgxpool do when all five connections are busy?
+52. How would you size the connection pool across multiple API instances?
+53. What does sqlc check during generation and what remains a runtime concern?
+54. Why use Goose migrations?
+55. How would you safely roll out a schema change to old and new clients?
+56. Why separate migration and application database privileges?
+57. Explain ACID using a submitted run.
+58. What can change between statements at READ COMMITTED?
+59. How do MVCC and row locks interact?
+60. How does a savepoint differ from committing the outer transaction?
+
+7. AUTHENTICATION AND SECURITY
+61. How is the first operator created without a public signup endpoint?
+62. Why use bcrypt for passwords and SHA-256 for random API keys?
+63. How many bits of randomness are in an AgentOS API key?
+64. Why show a key only once?
+65. How does a session differ from a scoped API key?
+66. What happens to existing keys when an operator logs out?
+67. What happens to an in-flight request when its key is revoked?
+68. Why reject duplicate Authorization headers?
+69. How does owner-scoped SQL prevent cross-owner data access?
+70. What limitations does the process-local login rate limiter have?
+
+8. AGENT MANAGEMENT
+71. What belongs in an agent definition versus a run?
+72. Why does agents:write require agents:read?
+73. How does PATCH distinguish zero, omitted and null values?
+74. Why reject unknown fields and duplicate agent fields?
+75. How do concurrent updates to different fields behave?
+76. What happens when two users choose the same agent name?
+77. How does archival affect new submissions and existing receipts?
+78. Why snapshot instructions and execution limits at submission time?
+79. Why should current permissions still be checked before acting?
+80. How would you implement optimistic concurrency for agent edits?
+
+9. PYTHON AND THE LLM GATEWAY
+81. How does Python Protocol compare with a Go interface?
+82. Why use asynchronous HTTP for inference?
+83. What happens when blocking code runs on the asyncio event loop?
+84. What validation does Pydantic strict mode provide?
+85. What does a frozen model guarantee about nested dictionaries?
+86. Why disable redirects and environment proxies for local inference?
+87. How do transport timeouts differ from a total request deadline?
+88. How do you classify provider errors for retry decisions?
+89. How would you add another provider without changing the caller?
+90. How does the scripted mock detect unexpected model calls?
+
+10. LOCAL INFERENCE AND AI SAFETY
+91. Why did you choose Qwen3 4B for this laptop?
+92. What does 100 percent GPU placement actually measure?
+93. How do quantization, context size and KV cache affect memory use?
+94. How do tokens per second differ from end-to-end latency?
+95. Why did the first 128-token tool tests fail?
+96. Why is it hard to attribute later success to one setting?
+97. How does a tool proposal differ from a tool execution?
+98. How would you handle a truncated model response?
+99. How could malicious log content affect an incident investigation?
+100. How would you compare an agent with deterministic rules and a fixed-prompt baseline?
+
+11. PERSISTENT QUEUE AND IDEMPOTENCY
+101. Why use PostgreSQL as the first queue instead of Redis or Kafka?
+102. Why store agent_runs and jobs separately?
+103. What guarantees does pgx.BeginFunc provide?
+104. What happens if the job insert fails after the run insert?
+105. What happens if the database commits but the HTTP response is lost?
+106. Why is an idempotency key scoped to the owner?
+107. What happens when two API keys of one owner reuse an idempotency key?
+108. How do identical retries differ from conflicting retries?
+109. What happens when the client omits the idempotency key?
+110. Why perform a fresh lookup after ON CONFLICT DO NOTHING?
+
+12. CONCURRENCY AND FAILURE ANALYSIS
+111. Why is a check-then-insert sequence unsafe without a unique constraint?
+112. Which races does FOR SHARE prevent when snapshotting an agent?
+113. What did the 16-request concurrency test prove?
+114. What does reopening a connection pool fail to prove about crash recovery?
+115. How does a test-only rejecting jobs table verify atomicity?
+116. What happens if an agent is archived between the receipt lookup and the row lock?
+117. How could a very long transaction affect queue latency?
+118. What is the difference between duplicate submission and duplicate execution?
+119. Why can a database transaction alone fail to prevent a repeated external action?
+120. How would you test concurrent requests with one key but different payloads?
+
+13. TESTING AND ENGINEERING EVIDENCE
+121. When would you choose a unit, integration, contract or end-to-end test?
+122. What does httptest.ResponseRecorder omit compared with a live HTTP server?
+123. Why use an isolated database for committed concurrency tests?
+124. Why are rollback tests insufficient for checking concurrent visibility?
+125. How does the Go-to-Python contract test pass data without credentials?
+126. What does the live Ollama smoke test verify?
+127. Why might a local model still vary at temperature zero?
+128. How would you measure p50, p95 and p99 submission latency?
+129. How would you diagnose whether PostgreSQL or inference is the bottleneck?
+130. Which measured results would you put on your resume and which claims would you avoid?
+
+14. SYSTEM DESIGN AND PRACTICAL EXERCISES
+131. Design a safe transition from one operator to multiple tenants.
+132. How would you handle a hundredfold increase in submissions?
+133. When would you move queue traffic away from PostgreSQL?
+134. How would you enforce quotas before a public demo?
+135. How would you trace a request across the API, queue and worker?
+136. Write SQL to find runs without jobs and jobs with inconsistent states.
+137. Write a test that proves a read-only key cannot enqueue a job.
+138. Design an idempotency-key expiration policy for delayed retries.
+139. Describe a real failure you encountered and how you isolated its cause.
+140. Which design decision would you revisit first if you had another month?
+
+IMPORTANT CONCEPTS
+
+Go
+Go modules, packages, interfaces, pointer receivers, slices, maps, JSON tags, generics, error wrapping, defer, contexts, goroutines, mutexes, buffered channels, net/http, Chi, httptest
+
+API design
+REST, HTTP semantics, middleware, bearer authentication, scopes, resource ownership, validation, body limits, pagination, liveness, readiness, OpenAPI, asynchronous request-reply, idempotency
+
+Database systems
+Relational modelling, normalization, UUIDs, foreign keys, composite keys, constraints, JSONB, B-tree indexes, partial indexes, expression indexes, connection pooling, pgx, sqlc, Goose, ACID, MVCC, READ COMMITTED, row locks, savepoints, UPSERT, transaction rollback
+
+Security
+Least privilege, deny by default, cryptographic randomness, bcrypt, SHA-256, session expiration, key revocation, rate limiting, secret management, prompt injection, human approval, resource authorization
+
+Python and AI
+Virtual environments, asyncio, coroutines, Protocol, Pydantic, HTTPX, dependency injection, provider adapters, Ollama, quantization, tokens, context windows, KV cache, structured outputs, tool calling, model evaluation, inference latency
+
+Infrastructure and testing
+Git, monorepos, Docker, Docker Compose, WSL 2, volumes, port mapping, environment variables, unit tests, integration tests, contract tests, smoke tests, test doubles, fault injection, concurrency tests
+
+ADDITIONAL STUDY TOPICS
+
+Before worker implementation
+Producer-consumer pattern, worker pools, competing consumers, polling, backpressure, bounded concurrency, FOR UPDATE SKIP LOCKED, lock contention, starvation, fairness, asyncio.TaskGroup, cooperative cancellation
+
+Reliability and distributed systems
+At-most-once delivery, at-least-once delivery, exactly-once effects, leases, heartbeats, fencing tokens, stale writes, checkpoints, exponential backoff, jitter, dead-letter queues, transactional outbox, inbox deduplication, reconciliation, circuit breakers
+
+Advanced PostgreSQL
+Write-ahead logging, crash recovery, isolation anomalies, serializable transactions, deadlocks, optimistic locking, advisory locks, EXPLAIN ANALYZE, index selectivity, VACUUM, autovacuum, table bloat, LISTEN/NOTIFY, partitioning
+
+Performance and observability
+Little's law, queue depth, queue age, throughput, saturation, latency percentiles, load shedding, token buckets, distributed tracing, OpenTelemetry, structured logs, correlation IDs, SLIs, SLOs, error budgets
+
+AI engineering and system design
+State machines, tool schemas, capability-based security, context pruning, token accounting, schema evolution, golden datasets, evaluation baselines, hallucination measurement, multi-tenancy, horizontal scaling, service credentials, graceful shutdown
