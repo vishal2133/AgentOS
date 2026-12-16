@@ -5,11 +5,13 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from uuid import UUID, uuid4
+from typing import Literal
 
 import httpx
 from pydantic import AwareDatetime, Field, JsonValue, PrivateAttr
 
 from .agent import AgentDefinition
+from .endpoints import jobs_url
 from .contracts import Contract, Tool, ToolCall
 
 
@@ -19,9 +21,13 @@ class Job(Contract):
     attempts: int = Field(ge=1)
     fencing_token: int = Field(ge=1)
     lease_until: AwareDatetime
+    spent_ms: int = Field(default=0, ge=0)
 
 
 class RunInput(Contract):
+    workflow: Literal["incident"] | None = None
+    instance: str | None = None
+    fallback: Literal["groq"] | None = None
     task: str = Field(min_length=1)
     context: dict[str, JsonValue]
 
@@ -41,6 +47,10 @@ class Step(Contract):
 
 class CheckpointError(Exception):
     """A write may have committed. Leave recovery to the operator."""
+
+
+class ApprovalPending(Exception):
+    """Go released the lease and saved the pending action."""
 
 
 class RetryJob(Exception):
@@ -128,6 +138,10 @@ async def _one(client: httpx.AsyncClient, handler: Handler) -> bool:
                 json={**receipt, "sequence": sequence + 1, **data},
             )
             reply.raise_for_status()
+            if route == "tools" and reply.status_code == 202:
+                raise ApprovalPending
+            if reply.status_code != (200 if route == "tools" else 204):
+                raise CheckpointError("unexpected worker response")
         except httpx.HTTPError as exc:
             if route == "tools" and isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500:
                 raise
@@ -144,8 +158,10 @@ async def _one(client: httpx.AsyncClient, handler: Handler) -> bool:
 
     claim._save = save
     claim._invoke = invoke
-    elapsed = claim.steps[-1].elapsed_ms if claim.steps else 0
+    elapsed = max(claim.job.spent_ms, claim.steps[-1].elapsed_ms if claim.steps else 0)
     try:
+        if elapsed >= claim.agent.limits.timeout_seconds * 1000:
+            raise TimeoutError
         async with asyncio.timeout(claim.agent.limits.timeout_seconds - elapsed / 1000):
             result = await _leased(client, claim, receipt, handler)
         if not isinstance(result, dict):
@@ -156,6 +172,8 @@ async def _one(client: httpx.AsyncClient, handler: Handler) -> bool:
         ).encode()
         if len(payload) > 4096 or b"\\u0000" in payload:
             raise ValueError("invalid or oversized worker result")
+    except ApprovalPending:
+        return True
     except CheckpointError:
         raise
     except RetryJob as retry:
@@ -189,7 +207,7 @@ async def run_batch(
     if not re.fullmatch("[0-9a-f]{64}", token):
         raise ValueError("invalid worker token")
     async with httpx.AsyncClient(
-        base_url=f"http://127.0.0.1:{port}/internal/jobs/",
+        base_url=jobs_url(port),
         headers={"Authorization": f"Bearer {token}"},
         trust_env=False, follow_redirects=False, timeout=7,
     ) as client:

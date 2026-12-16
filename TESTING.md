@@ -1,5 +1,102 @@
 # Testing
 
+## Local planner and Windows listener
+
+Run `.\tests\week1.ps1` for proposal schema, validation and API authorization tests. With Ollama running, use the following optional check in a fresh PowerShell window. It proposes a synthetic two-step plan and performs no desktop actions.
+
+```powershell
+Set-Location apps/api
+$env:AGENTOS_TEST_PLANNER = '1'
+try { go test -count=1 -run TestLiveLocalPlanner . } finally { Remove-Item Env:AGENTOS_TEST_PLANNER }
+```
+
+From the repository root, `.\jarvis.ps1 -Check` compiles the companion and verifies the offline wake grammar with an in-memory speech sample. The Chrome fixture in `apps/web/voice-test.mjs` checks preview without auto-execution. Verify microphone accuracy, window focus, tray pause, Windows lock and exit using the [companion walkthrough](README.md#windows-background-assistant). Cancel the first preview before testing any real action.
+
+## Files and desktop sequences
+
+Run `.\tests\week1.ps1` for temporary workspace and transactional API tests. They cover all-step validation, exclusive creation, read bounds, links, audit redaction, failure ordering and a simulated application launch. In `apps/web`, run `node voice-test.mjs` for the browser preview, partial failure and skipped-step display. The [manual example](README.md#jarvis-files-and-multi-step-commands) creates real files and opens Calculator when confirmed.
+
+## Native desktop and browser commands
+
+Use `.\tests\week1.ps1` for the command grammar, ticket expiry, concurrency, session enforcement, failure handling and PostgreSQL audit checks. From `apps/web`, run `node voice-test.mjs` for simulated wake input, preview, cancellation and confirmation. Tests substitute launch and browser API responses to avoid opening windows or sending searches. For a Windows smoke check, use the [desktop instructions](README.md#jarvis-desktop-commands), cancel a preview first, then confirm Calculator. Verify the window and the matching audit entries. A browser launch alone does not prove playback.
+
+## Wake phrase and conversation
+
+Run `node voice-test.mjs` from `apps/web`. Chrome receives simulated final phrases, including unrelated speech, near matches, a separate command and exact or rejected confirmation. The dashboard test uses mock API responses to walk through five turns and check that only three exchanges carry forward. Separate checks cover removing context, hosted fallback isolation and a fresh run.
+
+For a microphone check, try [Hey Jarvis](README.md#hey-jarvis) with spoken submission off. Check that unrelated speech leaves the task empty and that switching tabs disarms listening. Then try [follow-ups](README.md#conversational-follow-ups) with a fictional name and inspect the attached context before submission.
+
+## Phase 2 spoken responses
+
+From `apps/web`, run `node voice-test.mjs` to exercise run details with simulated speech synthesis. Checks cover completed answers, local voice selection, delayed voice discovery, long replies, pause and resume, replay, stop, stale callbacks, errors and closing the panel. For a speaker check, open a non-sensitive completed answer and follow [spoken responses](README.md#jarvis-spoken-responses). Confirm that opening the run stays silent and closing it stops playback.
+
+## Phase 2 voice input
+
+From `apps/web` with npm dependencies and desktop Chrome installed, run `node voice-test.mjs` and `npm.cmd run build`. The test mounts the run form on loopback port 4198 with simulated browser speech events. It checks installation, local recognition flags, preview, cancellation, stale callbacks, permission denial, append, manual submission, incident isolation and cleanup. No microphone or model is used.
+
+For a hardware check, follow [Jarvis voice input](README.md#jarvis-voice-input). Speak a short phrase and compare the transcript with your words. Cancel a second phrase and confirm that the first stays intact. Verify that the run count changes only after submission.
+
+## Day 28
+
+With Docker Desktop running, use `python demo.py --check` to test approval and denial in separate disposable stacks. Run `python demo.py --browser-check --no-build` after that to exercise the guided interface in Chrome. See [demo prerequisites and acceptance checks](DEMO.md).
+
+## Day 27
+
+After building the images with `.\stack.ps1 Up`, run `.\apps\worker\.venv\Scripts\python.exe tests/stack.py` from the repository root. Add `--live` for a host Ollama inference check. Each test uses a random project, random local port, synthetic operator and disposable volume. It checks frontend delivery, credential enforcement, blocked internal routes, worker execution, incident approval, simulated recovery, SSE replay, a second migration, persistence after container recreation and logout. Cleanup affects only that temporary project.
+
+The [workflow](.github/workflows/verify.yml) runs deterministic tests in GitHub Actions, with the hosted fallback and live model disabled. The load suite uses real leases. Version tags and manual runs package images only after tests pass. See [deployment](DEPLOYMENT.md) for the release procedure.
+
+## Day 26
+
+Run `.\tests\queue.ps1 -Load` for the [loopback benchmark and timed worker crash](benchmarks/load.md). Inspect the generated JSON in `tmp/load` for percentiles and recovery evidence. Use `.\tests\queue.ps1` separately for the full queue regression suite. The load switch cannot be combined with live inference.
+
+## Day 25
+
+Run `.\evaluate.ps1` from the repository root to exercise the scripted matrix and recovery checks. From apps/worker run `.\.venv\Scripts\python.exe -m pytest -q tests/test_evaluation.py` for negative cases, scoring and permission checks. Run the [live comparison](benchmarks/README.md) separately from CI.
+
+## Day 24 checks
+
+Run the disposable browser suite below to verify the open timeline moves from queued to waiting for approval, tool timings and approval counts appear, and replay skips previously delivered events. The queue suite checks foreign-run isolation and application-key restrictions. Run Go tests from apps/api and pytest from apps/worker for worker authentication and bounded model discovery.
+
+## Day 21 and browser integration
+
+Run `go test ./...` from apps/api for the signed lab response and controlled failure checks. For a disposable integration run, install the frontend dependencies and Chrome. Start with no incident lab running. From the root in PowerShell run
+
+```powershell
+npm.cmd run build --prefix apps/web
+if ($LASTEXITCODE) { throw 'Dashboard build failed' }
+.\incident.ps1 Up
+try {
+    $env:AGENTOS_TEST_WEB = '1'
+    .\incident.ps1 Test
+} finally {
+    Remove-Item Env:AGENTOS_TEST_WEB -ErrorAction SilentlyContinue
+    .\incident.ps1 Down
+}
+```
+
+The queue test checks isolation between users, invalid offsets and API-key rejection. Chrome uses a disposable test account, the built UI, Go and a Python worker. It creates an agent, sets permissions, submits an investigation, denies a restart, issues and revokes a test key and checks mobile layout. The subsequent incident test exercises recovery. No personal password is required.
+
+## Days 19 and 20
+
+With a fresh disposable lab and no interactive demo running, run `.\incident.ps1 Up`, then `.\incident.ps1 Test`, then `.\incident.ps1 Down` even if testing fails. The integration test uses an isolated queue database and a test operator. It denies one restart, approves a separate run, checks recovery and exercises an already healthy service. This consumes the simulated fault. For manual approval use the [interactive walkthrough](README.md#run-the-incident-demo).
+
+## Day 18 provider fallback
+
+The regression runner uses HTTPX mock transport for Groq request shape, response validation, redirection, rate limits and failures. Tests cover disabled routing, token and retry exhaustion and interrupted hosted execution. HostedFallback uses two Python processes to exercise a transient local error and an authorized retry with scripted providers. The live switch exercises local Ollama only. No hosted key or external inference is required.
+
+## Day 17 audit and limits
+
+The regression runner checks iteration, retry, tool, token and reservation limits. The isolated queue test rejects oversized checkpoints and premature completion. It checks audit ownership, application-key denial, metadata redaction, approval correlation and database role privileges.
+
+## Day 16 approvals
+
+The disposable queue suite covers session and owner isolation, request substitution, eight concurrent approvals, denial, expiry before and after approval, and revocation before and after a decision. It attempts to skip the tool through completion and checkpoint writes, then forces lease loss before a replacement Python process executes the approved action. Expiry tests advance timestamps in the disposable database.
+
+## Day 15 policy checks
+
+The Week 2 runner includes Go policy tests for identity, permissions, resource restrictions, proposal matching, malformed usage, limits and precedence. The isolated queue test exercises policy replacement rollback, relaxing approval after submission, tightening policy before replay and revocation. It checks for zero executed calls, the exact pending operation, a released lease and manual resume rejection.
+
 ## Week 2 integration
 
 Run `.\start.ps1 Check` to migrate the local database, then `.\tests\week2.ps1` from the repository root. Add `-LiveModel` for the local Qwen3 4B engine and tool probes. The suite runs dependency checks, Python tests, Go vet/build, rollback-only database tests and the isolated queue suite. Docker Desktop is required. No development jobs are claimed.

@@ -63,7 +63,7 @@ func appendStep(ctx context.Context, q *db.Queries, id pgtype.UUID, seq int32, k
 	if err != nil {
 		return err
 	}
-	return recordEvent(ctx, q, id, seq)
+	return recordEvent(ctx, q, id, seq, "worker")
 }
 
 func (a *authAPI) checkpoint(w http.ResponseWriter, r *http.Request) {
@@ -87,22 +87,79 @@ func (a *authAPI) checkpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch in.Kind {
-	case "model_started", "retry", "revision", "tools", "final":
+	case "model_started", "incident_started", "retry", "revision", "tools", "final":
 	default:
 		reject(w, 400)
 		return
 	}
 	ctx := r.Context()
+	var denied bool
 	err := pgx.BeginFunc(ctx, a.store, func(tx pgx.Tx) error {
 		q := a.q.WithTx(tx)
 		claim, err := q.LockToolClaim(ctx, db.LockToolClaimParams{ID: id, WorkerID: pgtype.Text{String: in.Worker, Valid: true}, FencingToken: in.Fence})
 		if err != nil {
 			return err
 		}
+		history, err := q.ReadSteps(ctx, claim.RunID)
+		if err != nil {
+			return err
+		}
+		if int(in.Sequence) != len(history)+1 {
+			return errStepConflict
+		}
+		if reason := checkUsage(claim, history, in.Kind, in.Payload); reason != "" {
+			denied = true
+			return auditRun(ctx, q, claim.RunID, "worker", "checkpoint.denied", map[string]any{"reason": reason, "sequence": in.Sequence, "kind": in.Kind})
+		}
+		if (in.Kind == "incident_started" && claim.Instance == "") || (claim.Instance != "" && in.Kind != "incident_started" && in.Kind != "tools" && in.Kind != "final") {
+			return errStepConflict
+		}
+		if in.Kind == "model_started" {
+			provider := "ollama"
+			if raw, ok := body["provider"]; ok {
+				if string(raw) == "null" || json.Unmarshal(raw, &provider) != nil {
+					return errStepConflict
+				}
+			}
+			switch provider {
+			case "ollama":
+			case "groq":
+				if claim.Fallback != "groq" || claim.Budget != 0 || len(history) != 2 || history[0].Kind != "model_started" || history[1].Kind != "retry" {
+					return errStepConflict
+				}
+				var retry struct {
+					Reason string `json:"reason"`
+				}
+				if json.Unmarshal(history[1].Payload, &retry) != nil || (retry.Reason != "transient" && retry.Reason != "rate_limit") {
+					return errStepConflict
+				}
+			default:
+				return errStepConflict
+			}
+			if err := auditRun(ctx, q, claim.RunID, "worker", "provider.attempt", map[string]any{"provider": provider, "sequence": in.Sequence}); err != nil {
+				return err
+			}
+		}
+		if raw, present := body["latency_ms"]; present {
+			var ms *float64
+			if len(history) == 0 || history[len(history)-1].Kind != "model_started" || json.Unmarshal(raw, &ms) != nil || ms == nil || *ms < 0 || *ms > 180000 {
+				return errStepConflict
+			}
+			if err := auditRun(ctx, q, claim.RunID, "worker", "provider.response", map[string]any{"sequence": in.Sequence, "latency_ms": *ms}); err != nil {
+				return err
+			}
+			// Timing belongs to the audit record. FinishRun must still compare
+			// the exact final checkpoint with the worker's result JSON.
+			delete(body, "latency_ms")
+			in.Payload, err = json.Marshal(body)
+			if err != nil {
+				return err
+			}
+		}
 		return appendStep(ctx, q, claim.RunID, in.Sequence, in.Kind, in.Payload)
 	})
 	switch {
-	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, errStepConflict):
+	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, errStepConflict), err == nil && denied:
 		reject(w, 409)
 	case err != nil:
 		reject(w, 503)
@@ -146,7 +203,7 @@ func (a *authAPI) resume(w http.ResponseWriter, r *http.Request, p principal) {
 		if err != nil {
 			return err
 		}
-		return recordEvent(ctx, q, id, 0)
+		return recordEvent(ctx, q, id, 0, "operator")
 	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

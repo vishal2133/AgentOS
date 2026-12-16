@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -15,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func testTools(t *testing.T, ctx context.Context, pool *pgxpool.Pool, key string, owner pgtype.UUID) {
+func testTools(t *testing.T, ctx context.Context, pool *pgxpool.Pool, key string, owner pgtype.UUID, admin *sql.DB) {
 	q := db.New(pool)
 	session := secret("aos_s_")
 	if _, err := q.StartSession(ctx, db.StartSessionParams{UserID: owner, TokenHash: digest(session)}); err != nil {
@@ -41,6 +42,7 @@ func testTools(t *testing.T, ctx context.Context, pool *pgxpool.Pool, key string
 	const task = `{"task":"Check the health of the agentos-db service using the available tool. /no_think"}`
 	const args = `{"sequence":1,"worker_id":"tester","fencing_token":1,"name":"check_health","version":1,"arguments":{"service":"agentos-db"}}`
 	policy := base + "/policies"
+	request("POST", base+"/runs", session, `{"task":"inspect","fallback":"groq"}`, 400)
 	toggle := "/v1/tools/check_health"
 	request("GET", "/v1/tools", "", "", 401)
 	catalog := request("GET", "/v1/tools", session, "", 200)
@@ -85,10 +87,35 @@ func testTools(t *testing.T, ctx context.Context, pool *pgxpool.Pool, key string
 	request("PATCH", toggle, session, `{"enabled":true}`, 204)
 	request("POST", path, worker, args, 409)
 	steps := strings.TrimSuffix(path, "/tools") + "/steps"
-	const proposal = `{"worker_id":"tester","fencing_token":1,"sequence":1,"kind":"tools","payload":{"usage":{"iterations":1,"retries":0,"input_tokens":10,"output_tokens":5,"reserved_unknown_tokens":0,"tool_calls":0},"calls":[{"name":"check_health","arguments":{"service":"agentos-db"}}]}}`
+	const startTurn = `{"worker_id":"tester","fencing_token":1,"sequence":1,"kind":"model_started","payload":{"usage":{"iterations":1,"retries":0,"input_tokens":0,"output_tokens":0,"reserved_unknown_tokens":100,"tool_calls":0}}}`
+	request("POST", steps, worker, strings.Replace(startTurn, "100", "99999", 1), 409)
+	request("POST", steps, worker, strings.Replace(startTurn, `"usage":`, `"provider":"groq","usage":`, 1), 409)
+	request("POST", steps, worker, startTurn, 204)
+	request("POST", strings.TrimSuffix(path, "/tools")+"/finish", worker, `{"worker_id":"tester","fencing_token":1,"outcome":"completed","result":{"answer":"fake"}}`, 409)
+	t.Run("Audit", func(t *testing.T) {
+		request("GET", "/v1/audit", key, "", 403)
+		request("GET", "/v1/audit?before=-1", session, "", 400)
+		request("GET", "/v1/audit?run_id=bad", session, "", 400)
+		page := request("GET", "/v1/audit", session, "", 200).Body.String()
+		for _, want := range []string{"policy.denied", "checkpoint.denied", "token_budget", "policy.replaced", "run.model_started", `"actor":"api_key"`} {
+			if !strings.Contains(page, want) {
+				t.Fatalf("audit missing %s", want)
+			}
+		}
+		for _, sensitive := range []string{key, worker, session, "agentos-db", "elsewhere", "99999", "no_think", "payload", "reserved_unknown_tokens"} {
+			if strings.Contains(page, sensitive) {
+				t.Fatal("audit exposed sensitive data")
+			}
+		}
+		var canModify bool
+		if err := pool.QueryRow(ctx, "SELECT has_table_privilege(current_user,'audit_events','UPDATE, DELETE, TRUNCATE')").Scan(&canModify); err != nil || canModify {
+			t.Fatal("audit permissions", err)
+		}
+	})
+	const proposal = `{"worker_id":"tester","fencing_token":1,"sequence":2,"kind":"tools","payload":{"usage":{"iterations":1,"retries":0,"input_tokens":10,"output_tokens":5,"reserved_unknown_tokens":0,"tool_calls":0},"calls":[{"name":"check_health","arguments":{"service":"agentos-db"}}]}}`
 	request("POST", steps, worker, proposal, 204)
 	request("POST", steps, worker, proposal, 409)
-	proposedArgs := strings.Replace(args, `"sequence":1`, `"sequence":2`, 1)
+	proposedArgs := strings.Replace(args, `"sequence":1`, `"sequence":3`, 1)
 	codes := make(chan int, 8)
 	for range 8 {
 		go func() { codes <- runRequest(router, "POST", path, worker, "", proposedArgs).Code }()
@@ -211,6 +238,179 @@ func testTools(t *testing.T, ctx context.Context, pool *pgxpool.Pool, key string
 			verifyEvents(t, router, url, key)
 			if err := pool.QueryRow(ctx, "SELECT count(*) FROM tool_calls WHERE run_id=$1", id).Scan(&count); err != nil || count != 1 {
 				t.Fatalf("tool calls %d %v", count, err)
+			}
+		})
+		t.Run("Policy", func(t *testing.T) {
+			const gate = `{"allow":[],"require_approval":["check_health"]}`
+			request("PUT", policy, key, gate, 403)
+			for _, mode := range []string{"gated", "resumed_gate", "revoked"} {
+				initial := allow
+				if mode == "gated" {
+					initial = gate
+				}
+				request("PUT", policy, session, initial, 204)
+				request("PUT", policy, session, `{"allow":["check_health"],"require_approval":["check_health"]}`, 400)
+				run := request("POST", base+"/runs", key, task, 202).Header().Get("Location")
+				if mode == "gated" {
+					request("PUT", policy, session, allow, 204)
+				} else {
+					probe("before_call")
+					request("POST", run+"/resume", session, `{"sequence":2}`, 202)
+					current := gate
+					if mode == "revoked" {
+						current = deny
+					}
+					request("PUT", policy, session, current, 204)
+				}
+				probe(mode)
+				request("POST", run+"/resume", session, `{"sequence":2}`, 409)
+				var status string
+				var calls, pending int
+				err := pool.QueryRow(ctx, `SELECT j.status,
+				 (SELECT count(*) FROM tool_calls WHERE run_id=r.id),
+				 (SELECT count(*) FROM pending_tool_actions WHERE run_id=r.id AND sequence=3
+				 AND tool_name='check_health' AND version=1 AND arguments='{"service":"agentos-db"}')
+				 FROM jobs j JOIN agent_runs r ON r.id=j.run_id WHERE r.id=$1 AND r.status=j.status AND j.lease_until IS NULL`,
+					strings.TrimPrefix(run, "/v1/runs/")).Scan(&status, &calls, &pending)
+				if err != nil || calls != 0 {
+					t.Fatalf("%s: unexpected execution %d %v", mode, calls, err)
+				}
+				if mode == "revoked" {
+					if status != "failed" || pending != 0 {
+						t.Fatal("revoked grant accepted")
+					}
+				} else if status != "waiting_approval" || pending != 1 || !strings.Contains(request("GET", run+"/events", key, "", 200).Body.String(), "waiting_approval") {
+					t.Fatalf("%s: %s pending=%d", mode, status, pending)
+				}
+			}
+		})
+		t.Run("Approvals", func(t *testing.T) {
+			const gate = `{"allow":[],"require_approval":["check_health"]}`
+			request("PUT", policy, session, gate, 204)
+			request("GET", "/v1/approvals", key, "", 403)
+			request("GET", "/v1/approvals?status=unknown", session, "", 400)
+			var stranger pgtype.UUID
+			if err := pool.QueryRow(ctx, "INSERT INTO users(email,password_hash) VALUES('other@example.invalid','disabled') RETURNING id").Scan(&stranger); err != nil {
+				t.Fatal(err)
+			}
+			other := secret("aos_s_")
+			if _, err := q.StartSession(ctx, db.StartSessionParams{UserID: stranger, TokenHash: digest(other)}); err != nil {
+				t.Fatal(err)
+			}
+			for _, mode := range []string{"approved", "denied", "expired", "approved_expired", "revoked"} {
+				run := request("POST", base+"/runs", key, task, 202).Header().Get("Location")
+				probe("gated")
+				var page struct {
+					Approvals []struct {
+						ID        string
+						RunID     string `json:"run_id"`
+						Arguments map[string]string
+					}
+				}
+				body := request("GET", "/v1/approvals?status=pending", session, "", 200).Body.Bytes()
+				if err := json.Unmarshal(body, &page); err != nil {
+					t.Fatal(err)
+				}
+				var id string
+				for _, a := range page.Approvals {
+					if run == "/v1/runs/"+a.RunID && a.Arguments["service"] == "agentos-db" {
+						id = a.ID
+					}
+				}
+				if id == "" {
+					t.Fatal("action missing")
+				}
+				path := "/v1/approvals/" + id
+				request("POST", path+"/approve", key, "", 403)
+				request("POST", path+"/approve", other, "", 404)
+				request("POST", path+"/approve", session, `{"arguments":{}}`, 400)
+				if strings.Contains(request("GET", "/v1/approvals", other, "", 200).Body.String(), id) {
+					t.Fatal("cross-owner leak")
+				}
+				expected := mode
+				switch mode {
+				case "approved":
+					codes := make(chan int, 8)
+					for range 8 {
+						go func() { codes <- runRequest(router, "POST", path+"/approve", session, "", "{}").Code }()
+					}
+					wins := 0
+					for range 8 {
+						switch c := <-codes; c {
+						case 200:
+							wins++
+						case 409:
+						default:
+							t.Fatalf("decision %d", c)
+						}
+					}
+					if wins != 1 {
+						t.Fatalf("approval wins %d", wins)
+					}
+					// Simulate a worker abandoning an approved operation before use.
+					job := strings.TrimSuffix(claim(1), "/tools")
+					var fence int64
+					if err := pool.QueryRow(ctx, "SELECT fencing_token FROM jobs WHERE run_id=$1", strings.TrimPrefix(run, "/v1/runs/")).Scan(&fence); err != nil {
+						t.Fatal(err)
+					}
+					receipt := fmt.Sprintf(`{"worker_id":"tester","fencing_token":%d,`, fence)
+					request("POST", job+"/steps", worker, receipt+`"sequence":3,"kind":"final","payload":{"usage":{}}}`, 409)
+					request("POST", job+"/finish", worker, receipt+`"outcome":"completed","result":{}}`, 409)
+					request("POST", job+"/tools", worker, receipt+`"sequence":3,"name":"check_health","version":1,"arguments":{"service":"other"}}`, 400)
+					if _, err := admin.ExecContext(ctx, "UPDATE jobs SET lease_until=now()-interval '1 second' WHERE run_id=$1", strings.TrimPrefix(run, "/v1/runs/")); err != nil {
+						t.Fatal(err)
+					}
+					if err := recoverExpired(ctx, pool); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := admin.ExecContext(ctx, "UPDATE jobs SET available_at=now() WHERE run_id=$1", strings.TrimPrefix(run, "/v1/runs/")); err != nil {
+						t.Fatal(err)
+					}
+					probe("approved")
+					auditURL := "/v1/audit?run_id=" + strings.TrimPrefix(run, "/v1/runs/")
+					log := request("GET", auditURL, session, "", 200).Body.String()
+					if strings.Count(log, "approval.approved") != 1 || strings.Count(log, "policy.allowed") != 1 || !strings.Contains(log, id) {
+						t.Fatal("missing approval audit trail")
+					}
+					if strings.Contains(request("GET", auditURL, other, "", 200).Body.String(), id) {
+						t.Fatal("cross-owner audit leak")
+					}
+					expected = "consumed"
+				case "denied":
+					request("POST", path+"/deny", session, "", 200)
+				case "expired", "approved_expired":
+					if mode == "approved_expired" {
+						request("POST", path+"/approve", session, "", 200)
+					}
+					if _, err := admin.ExecContext(ctx, "UPDATE pending_tool_actions SET expires_at=now()-interval '1 second' WHERE id=$1", id); err != nil {
+						t.Fatal(err)
+					}
+					request("POST", path+"/approve", session, "", 409)
+					request("POST", "/internal/jobs/claim", worker, `{"worker_id":"late"}`, 204)
+					if err := expireApprovals(ctx, pool); err != nil {
+						t.Fatal(err)
+					}
+					expected = "expired"
+				case "revoked":
+					request("PUT", policy, session, deny, 204)
+					request("POST", path+"/approve", session, "", 409)
+					request("PUT", policy, session, gate, 204)
+					request("POST", path+"/approve", session, "", 200)
+					request("PUT", policy, session, deny, 204)
+					probe("revoked")
+					expected = "approved"
+				}
+				request("POST", path+"/approve", session, "", 409)
+				request("POST", path+"/deny", session, "", 409)
+				var state, status string
+				var count int
+				err := pool.QueryRow(ctx, `SELECT p.status,r.status,(SELECT count(*) FROM tool_calls c WHERE c.run_id=r.id)
+				FROM pending_tool_actions p JOIN agent_runs r ON p.run_id=r.id WHERE p.id=$1
+				AND (p.status='expired' OR (p.decided_by=r.user_id AND p.decided_at IS NOT NULL))
+				AND (p.status='consumed')=(p.consumed_at IS NOT NULL)`, id).Scan(&state, &status, &count)
+				if err != nil || state != expected || (mode == "approved" && (count != 1 || status != "completed")) || (mode != "approved" && (count != 0 || status != "failed")) {
+					t.Fatalf("%s: %s %s calls=%d err=%v", mode, state, status, count, err)
+				}
 			}
 		})
 	})

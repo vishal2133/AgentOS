@@ -12,17 +12,25 @@ import (
 )
 
 const allowTool = `-- name: AllowTool :execrows
-INSERT INTO agent_tool_policies(agent_id,tool_name,version)
-SELECT $1::uuid,name,version FROM tools WHERE name=$2 AND enabled
+INSERT INTO agent_tool_policies(agent_id,tool_name,version,require_approval)
+SELECT $1::uuid,t.name,t.version,$2::bool FROM tools t
+WHERE t.name=$3 AND t.enabled AND t.version=$4
 `
 
 type AllowToolParams struct {
-	AgentID pgtype.UUID `json:"agent_id"`
-	Name    string      `json:"name"`
+	AgentID         pgtype.UUID `json:"agent_id"`
+	Gate            bool        `json:"gate"`
+	Name            string      `json:"name"`
+	ExpectedVersion int32       `json:"expected_version"`
 }
 
 func (q *Queries) AllowTool(ctx context.Context, arg AllowToolParams) (int64, error) {
-	result, err := q.db.Exec(ctx, allowTool, arg.AgentID, arg.Name)
+	result, err := q.db.Exec(ctx, allowTool,
+		arg.AgentID,
+		arg.Gate,
+		arg.Name,
+		arg.ExpectedVersion,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -36,17 +44,6 @@ DELETE FROM agent_tool_policies WHERE agent_id=$1
 func (q *Queries) ClearPolicy(ctx context.Context, agentID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, clearPolicy, agentID)
 	return err
-}
-
-const countToolCalls = `-- name: CountToolCalls :one
-SELECT count(*) FROM tool_calls WHERE run_id=$1
-`
-
-func (q *Queries) CountToolCalls(ctx context.Context, runID pgtype.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countToolCalls, runID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
 }
 
 const lockPolicyOwner = `-- name: LockPolicyOwner :one
@@ -66,7 +63,12 @@ func (q *Queries) LockPolicyOwner(ctx context.Context, arg LockPolicyOwnerParams
 }
 
 const lockToolClaim = `-- name: LockToolClaim :one
-SELECT j.run_id, (r.agent_snapshot->'limits'->>'max_tool_calls')::int AS budget
+SELECT j.run_id, (r.agent_snapshot->'limits'->>'max_tool_calls')::int AS budget,
+ coalesce(r.input->>'instance','')::text AS instance,
+ coalesce(r.input->>'fallback','')::text AS fallback,
+ (r.agent_snapshot->'limits'->>'max_iterations')::int AS iterations,
+ (r.agent_snapshot->'limits'->>'max_retries')::int AS retries,
+ (r.agent_snapshot->'limits'->>'token_budget')::int AS tokens
 FROM jobs j JOIN agent_runs r ON r.id=j.run_id
 JOIN agents a ON a.id=r.agent_id AND a.archived_at IS NULL
 WHERE j.id=$1 AND j.worker_id=$2 AND j.fencing_token=$3 AND j.status='running'
@@ -83,14 +85,27 @@ type LockToolClaimParams struct {
 }
 
 type LockToolClaimRow struct {
-	RunID  pgtype.UUID `json:"run_id"`
-	Budget int32       `json:"budget"`
+	RunID      pgtype.UUID `json:"run_id"`
+	Budget     int32       `json:"budget"`
+	Instance   string      `json:"instance"`
+	Fallback   string      `json:"fallback"`
+	Iterations int32       `json:"iterations"`
+	Retries    int32       `json:"retries"`
+	Tokens     int32       `json:"tokens"`
 }
 
 func (q *Queries) LockToolClaim(ctx context.Context, arg LockToolClaimParams) (LockToolClaimRow, error) {
 	row := q.db.QueryRow(ctx, lockToolClaim, arg.ID, arg.WorkerID, arg.FencingToken)
 	var i LockToolClaimRow
-	err := row.Scan(&i.RunID, &i.Budget)
+	err := row.Scan(
+		&i.RunID,
+		&i.Budget,
+		&i.Instance,
+		&i.Fallback,
+		&i.Iterations,
+		&i.Retries,
+		&i.Tokens,
+	)
 	return i, err
 }
 
@@ -100,7 +115,12 @@ JOIN run_tool_grants g ON g.tool_name=t.name AND g.version=t.version
 JOIN agent_runs r ON r.id=g.run_id
 JOIN agents a ON a.id=r.agent_id AND a.archived_at IS NULL
 JOIN agent_tool_policies p ON p.agent_id=a.id AND p.tool_name=t.name AND p.version=t.version
-WHERE g.run_id=$1 AND t.enabled ORDER BY t.name
+WHERE g.run_id=$1 AND t.enabled
+AND ((r.input->>'workflow'='incident' AND t.name IN
+    ('get_container_status','get_application_logs','get_resource_metrics','check_service_health',
+     'check_dependency_health','restart_test_container'))
+    OR (r.input->>'workflow' IS NULL AND t.name='check_health'))
+ORDER BY t.name
 FOR SHARE OF a,t
 `
 
@@ -182,8 +202,8 @@ func (q *Queries) SetToolEnabled(ctx context.Context, arg SetToolEnabledParams) 
 }
 
 const snapshotGrants = `-- name: SnapshotGrants :exec
-INSERT INTO run_tool_grants(run_id,tool_name,version)
-SELECT r.id,t.name,t.version FROM agent_runs r
+INSERT INTO run_tool_grants(run_id,tool_name,version,require_approval)
+SELECT r.id,t.name,t.version,p.require_approval FROM agent_runs r
 JOIN agent_tool_policies p ON p.agent_id=r.agent_id
 JOIN tools t ON t.name=p.tool_name AND t.version=p.version
 WHERE r.id=$1 AND t.enabled AND (r.agent_snapshot->'limits'->>'max_tool_calls')::int > 0

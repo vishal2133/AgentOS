@@ -59,21 +59,29 @@ func (q *Queries) ReadEvents(ctx context.Context, arg ReadEventsParams) ([]ReadE
 }
 
 const recordEvent = `-- name: RecordEvent :execrows
+WITH logged AS (
 INSERT INTO run_events(run_id,sequence,kind,attempt,step)
 SELECT j.run_id,1+coalesce((SELECT max(e.sequence) FROM run_events e WHERE e.run_id=j.run_id),0),
        coalesce(s.kind,j.status), j.attempts, s.sequence
-FROM jobs j LEFT JOIN run_steps s ON s.run_id=j.run_id AND s.sequence=$1::int
-WHERE j.run_id=$2 AND ($1::int=0 OR s.sequence IS NOT NULL)
+FROM jobs j LEFT JOIN run_steps s ON s.run_id=j.run_id AND s.sequence=$2::int
+WHERE j.run_id=$3 AND ($2::int=0 OR s.sequence IS NOT NULL)
+RETURNING run_id,sequence,kind,attempt,step
+)
+INSERT INTO audit_events(user_id,actor,event_type,run_id,metadata)
+SELECT r.user_id,$1::text,'run.'||e.kind,r.id,
+ jsonb_build_object('sequence',e.sequence,'attempt',e.attempt,'step',e.step,'agent_id',r.agent_id)
+FROM logged e JOIN agent_runs r ON r.id=e.run_id
 `
 
 type RecordEventParams struct {
+	Actor      string      `json:"actor"`
 	StepNumber int32       `json:"step_number"`
 	RunID      pgtype.UUID `json:"run_id"`
 }
 
 // Caller holds the job lock. Use only stored state for public event metadata.
 func (q *Queries) RecordEvent(ctx context.Context, arg RecordEventParams) (int64, error) {
-	result, err := q.db.Exec(ctx, recordEvent, arg.StepNumber, arg.RunID)
+	result, err := q.db.Exec(ctx, recordEvent, arg.Actor, arg.StepNumber, arg.RunID)
 	if err != nil {
 		return 0, err
 	}

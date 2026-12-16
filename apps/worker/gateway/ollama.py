@@ -1,10 +1,10 @@
-import asyncio
-from time import perf_counter
 from typing import Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .chat_http import post_chat
+from .endpoints import ollama_url
 from .contracts import ErrorKind, Message, ProviderError, Request, Response, ToolCall, Usage
 
 
@@ -67,22 +67,6 @@ def _normalize(raw: bytes, request: Request, elapsed: float) -> Response:
         raise ProviderError(ErrorKind.INVALID_RESPONSE) from None
 
 
-def _check_status(status: int) -> None:
-    if status == 200:
-        return
-    if status == 429:
-        kind = ErrorKind.RATE_LIMIT
-    elif status == 408:
-        kind = ErrorKind.TIMEOUT
-    elif status in (404, 501):
-        kind = ErrorKind.UNSUPPORTED
-    elif status >= 500:
-        kind = ErrorKind.TRANSIENT
-    else:
-        kind = ErrorKind.REJECTED
-    raise ProviderError(kind, status)
-
-
 class OllamaProvider:
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None):
         self.transport = transport
@@ -108,24 +92,6 @@ class OllamaProvider:
                 {"type": "function", "function": tool.model_dump()} for tool in request.tools
             ]
 
-        start = perf_counter()
-        try:
-            async with asyncio.timeout(request.timeout_seconds):
-                async with httpx.AsyncClient(
-                    transport=self.transport, trust_env=False, follow_redirects=False,
-                    timeout=request.timeout_seconds,
-                ) as client:
-                    async with client.stream(
-                        "POST", "http://127.0.0.1:11434/api/chat", json=payload
-                    ) as response:
-                        _check_status(response.status_code)
-                        data = bytearray()
-                        async for chunk in response.aiter_bytes():
-                            if len(data) + len(chunk) > 1_048_576:
-                                raise ProviderError(ErrorKind.INVALID_RESPONSE)
-                            data.extend(chunk)
-        except (TimeoutError, httpx.TimeoutException):
-            raise ProviderError(ErrorKind.TIMEOUT) from None
-        except httpx.HTTPError:
-            raise ProviderError(ErrorKind.TRANSIENT) from None
-        return _normalize(bytes(data), request, (perf_counter() - start) * 1000)
+        raw, elapsed = await post_chat(ollama_url() + "/api/chat", payload,
+                                       request.timeout_seconds, self.transport)
+        return _normalize(raw, request, elapsed)

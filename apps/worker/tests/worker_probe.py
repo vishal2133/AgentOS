@@ -20,7 +20,13 @@ async def main():
         if len(seen) == 4:
             ready.set()
         await asyncio.wait_for(ready.wait(), timeout=5)
-        return {"processed": True}
+        usage = dict(iterations=1, retries=0, input_tokens=0, output_tokens=0,
+                     reserved_unknown_tokens=10, tool_calls=0)
+        await claim.save("model_started", {"usage": usage})
+        usage.update(input_tokens=3, output_tokens=2, reserved_unknown_tokens=0)
+        result = {"answer": "processed", "usage": usage}
+        await claim.save("final", result)
+        return result
 
     count = await run_batch(handle, token=token, port=port, concurrency=8)
     assert count == len(seen) == 4

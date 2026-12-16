@@ -42,7 +42,12 @@ func (a *authAPI) issue(w http.ResponseWriter, r *http.Request, p principal) {
 		return
 	}
 	key := secret("aos_k_")
-	meta, err := a.q.IssueKey(r.Context(), db.IssueKeyParams{UserID: p.owner, Name: name, Scopes: in.Scopes, KeyHash: digest(key)})
+	var meta db.IssueKeyRow
+	err := a.change(r.Context(), p, "key.issued", func(q *db.Queries) (map[string]any, error) {
+		var err error
+		meta, err = q.IssueKey(r.Context(), db.IssueKeyParams{UserID: p.owner, Name: name, Scopes: in.Scopes, KeyHash: digest(key)})
+		return map[string]any{"key_id": meta.ID, "scopes": in.Scopes}, err
+	})
 	if err != nil {
 		reject(w, 503)
 		return
@@ -65,7 +70,15 @@ func (a *authAPI) revoke(w http.ResponseWriter, r *http.Request, p principal) {
 		reject(w, 400)
 		return
 	}
-	n, err := a.q.RevokeKey(r.Context(), db.RevokeKeyParams{ID: id, UserID: p.owner})
+	var n int64
+	err := a.change(r.Context(), p, "key.revoked", func(q *db.Queries) (map[string]any, error) {
+		var err error
+		n, err = q.RevokeKey(r.Context(), db.RevokeKeyParams{ID: id, UserID: p.owner})
+		if n == 0 {
+			return nil, err
+		}
+		return map[string]any{"key_id": id}, err
+	})
 	if err != nil {
 		reject(w, 503)
 		return

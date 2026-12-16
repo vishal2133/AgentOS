@@ -17,6 +17,9 @@ func main() {
 		log.Fatal("invalid local database configuration")
 	}
 	cfg.Password = os.Getenv("POSTGRES_PASSWORD")
+	if os.Getenv("AGENTOS_CONTAINER") == "1" {
+		cfg.Host, cfg.Port = "db", 5432
+	}
 	if cfg.Password == "" {
 		log.Fatal("run ../../dev.ps1 -Migration first")
 	}

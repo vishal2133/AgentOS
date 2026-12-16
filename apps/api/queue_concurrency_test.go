@@ -62,6 +62,10 @@ func TestConcurrentQueue(t *testing.T) {
 	if _, err := q.IssueKey(ctx, db.IssueKeyParams{UserID: owner, KeyHash: digest(token), Name: "queue", Scopes: []string{"runs:submit", "runs:read", "runs:result"}}); err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("AGENTOS_TEST_LOAD") == "1" {
+		testLoad(t, ctx, pool, cfg, owner, token)
+		return
+	}
 	agent, err := q.CreateAgent(ctx, db.CreateAgentParams{UserID: owner, Name: "test", Instructions: "test", Provider: "ollama", Model: "qwen3:4b", MaxIterations: 1, TimeoutSeconds: 10, TokenBudget: 50})
 	if err != nil {
 		t.Fatal(err)
@@ -104,6 +108,7 @@ func TestConcurrentQueue(t *testing.T) {
 		t.Fatalf("runs=%d jobs=%d err=%v", runs, jobs, err)
 	}
 	t.Logf("%d concurrent submissions, %d run, %d job", n, runs, jobs)
+	t.Run("Dashboard", func(t *testing.T) { testDashboard(t, ctx, fresh, token, owner) })
 	t.Run("WorkerClaims", func(t *testing.T) {
 		testClaims(t, ctx, fresh, sqlDB, token, agent.ID.String())
 	})
@@ -112,7 +117,13 @@ func TestConcurrentQueue(t *testing.T) {
 			testEngine(t, ctx, fresh, token, owner)
 		})
 		t.Run("Tools", func(t *testing.T) {
-			testTools(t, ctx, fresh, token, owner)
+			testTools(t, ctx, fresh, token, owner, sqlDB)
 		})
+		if os.Getenv("AGENTOS_TEST_INCIDENT") == "1" {
+			if os.Getenv("AGENTOS_TEST_WEB") == "1" {
+				t.Run("Browser", func(t *testing.T) { testBrowser(t, ctx, fresh) })
+			}
+			t.Run("Incident", func(t *testing.T) { testIncident(t, ctx, fresh, token, owner) })
+		}
 	}
 }

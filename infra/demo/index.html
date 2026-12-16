@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgentOS · Incident rehearsal</title>
+<link rel="stylesheet" href="/demo.css"><script defer src="/demo.js"></script>
+</head>
+<body>
+<header><b>AgentOS</b><span>Restricted demo</span><button id="logout" hidden>Sign out</button></header>
+<main>
+<small>OPERATIONS / INCIDENT 01</small>
+<h1>Investigate an HTTP 500</h1>
+<p>Find out why the sample API is failing. Review the evidence before deciding whether to restart its simulated database.</p>
+<section id="login">
+<form><label for="password">Temporary demo password</label><input id="password" type="password" required autocomplete="off">
+<button class="primary">Sign in</button></form>
+</section>
+<p role="alert" id="error"></p>
+<div id="room" hidden>
+<section><div class="row"><h2>Investigation steps</h2><span id="status">Ready</span></div>
+<ol id="events"></ol>
+<button id="start" class="primary">Start investigation</button></section>
+<section id="review" hidden><h2>Restart demo-db?</h2><p id="evidence"></p>
+<button id="deny">Deny</button> <button id="approve" class="primary">Approve restart</button></section>
+<section id="outcome" hidden><h2>Outcome</h2><pre id="report"></pre></section>
+</div>
+<footer>One investigation per demo · Synthetic data · No model access</footer>
+</main></body></html>

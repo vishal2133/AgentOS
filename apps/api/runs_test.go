@@ -102,6 +102,9 @@ func TestRunsPostgres(t *testing.T) {
 	post(writer, "bad key", body, 400)
 	post(writer, "", `{"task":" "}`, 400)
 	post(writer, "", `{"task":"x","user_id":"fake"}`, 400)
+	post(writer, "", `{"task":"x","fallback":"groq"}`, 403)
+	post(writer, "", `{"task":"x","fallback":"other"}`, 400)
+	post(writer, "", `{"task":"x","fallback":"groq","fallback":"groq"}`, 400)
 	url := post(writer, "key", body, 202)
 	for token, want := range map[string]int{reader: 403, writer: 403, other: 404, issue(user, "runs:result"): 200} {
 		rec := runRequest(router, "GET", url+"/result", token, "", "")

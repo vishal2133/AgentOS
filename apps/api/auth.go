@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -52,6 +53,7 @@ func bootstrap(ctx context.Context, q *db.Queries) (string, error) {
 }
 
 type authAPI struct {
+	desktop  *desktopGate
 	store    database
 	q        *db.Queries
 	mu       sync.Mutex
@@ -60,9 +62,37 @@ type authAPI struct {
 
 func (a *authAPI) routes(r chi.Router) {
 	r.Use(middleware.NoCache)
-	r.Use(middleware.Timeout(5 * time.Second))
+	r.Use(measure)
+	r.Use(func(next http.Handler) http.Handler {
+		normal := middleware.Timeout(5 * time.Second)(next)
+		planning := middleware.Timeout(60 * time.Second)(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if a.desktop != nil && r.URL.Path == "/v1/desktop/plan" && r.Method == http.MethodPost {
+				planning.ServeHTTP(w, r)
+				return
+			}
+			normal.ServeHTTP(w, r)
+		})
+	})
+	if os.Getenv("AGENTOS_RESTRICTED") == "1" {
+		a.restrictedRoutes(r)
+		return
+	}
+	r.Get("/metrics", a.protect("", a.metrics))
+	if a.desktop != nil {
+		r.Post("/desktop/plan", a.protect("", a.desktopPlan))
+		r.Post("/desktop/preview", a.protect("", a.desktopPreview))
+		r.Post("/desktop/confirm", a.protect("", a.desktopConfirm))
+	}
+	r.Get("/dashboard/stream", a.protect("", a.stream(true)))
+	r.Get("/runs/{id}/stream", a.protect("runs:read", a.stream(false)))
 	r.Post("/auth/login", a.login)
+	r.Get("/dashboard", a.protect("", a.dashboard))
 	r.Get("/tools", a.protect("tools:read", a.catalog))
+	r.Get("/approvals", a.protect("", a.approvals))
+	r.Get("/audit", a.protect("", a.audit))
+	r.Post("/approvals/{id}/approve", a.protect("", a.decide("approved")))
+	r.Post("/approvals/{id}/deny", a.protect("", a.decide("denied")))
 	r.Patch("/tools/{name}", a.protect("", a.toggleTool))
 	r.Put("/agents/{id}/policies", a.protect("", a.setPolicy))
 	r.Post("/auth/logout", a.protect("", a.logout))
@@ -142,6 +172,10 @@ func (a *authAPI) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil || len(in.Password) > 72 || bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(in.Password)) != nil {
+		if user.ID.Valid && a.q.AuditSecurity(ctx, db.AuditSecurityParams{UserID: user.ID, Actor: "system", EventType: "login.failed", Metadata: []byte("{}")}) != nil {
+			reject(w, 503)
+			return
+		}
 		reject(w, 401)
 		return
 	}
@@ -150,7 +184,13 @@ func (a *authAPI) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := secret("aos_s_")
-	expires, err := a.q.StartSession(ctx, db.StartSessionParams{TokenHash: digest(token), UserID: user.ID})
+	var expires pgtype.Timestamptz
+	p := principal{owner: user.ID, sessionHash: digest(token)}
+	err = a.change(ctx, p, "login.succeeded", func(q *db.Queries) (map[string]any, error) {
+		var err error
+		expires, err = q.StartSession(ctx, db.StartSessionParams{TokenHash: p.sessionHash, UserID: user.ID})
+		return map[string]any{}, err
+	})
 	if err != nil {
 		reject(w, 503)
 		return
@@ -208,7 +248,9 @@ func (a *authAPI) protect(scope string, next protectedHandler) http.HandlerFunc 
 }
 
 func (a *authAPI) logout(w http.ResponseWriter, r *http.Request, p principal) {
-	if a.q.EndSession(r.Context(), p.sessionHash) != nil {
+	if a.change(r.Context(), p, "session.ended", func(q *db.Queries) (map[string]any, error) {
+		return map[string]any{}, q.EndSession(r.Context(), p.sessionHash)
+	}) != nil {
 		reject(w, 503)
 		return
 	}

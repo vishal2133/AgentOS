@@ -8,12 +8,14 @@ SELECT j.run_id, sqlc.arg(seq)::integer, j.fencing_token, sqlc.arg(kind)::text, 
        j.spent_ms + greatest(0,ceil(extract(epoch from clock_timestamp()-j.active_since)*1000)::int)
 FROM jobs j WHERE j.run_id=sqlc.arg(run_id) AND j.status='running'
 AND j.lease_until>clock_timestamp()
+AND NOT EXISTS (SELECT 1 FROM pending_tool_actions p WHERE p.run_id=j.run_id AND p.status='approved')
 AND sqlc.arg(seq)::integer=1+coalesce((SELECT max(s.sequence) FROM run_steps s WHERE s.run_id=j.run_id),0)
 ON CONFLICT DO NOTHING;
 
 -- name: ResumeJob :execrows
 UPDATE jobs j SET status='queued', worker_id=NULL, lease_until=NULL, active_since=NULL,
-    fencing_token=j.fencing_token+1, spent_ms=s.elapsed_ms
+    fencing_token=j.fencing_token+1, spent_ms=greatest(s.elapsed_ms,
+    j.spent_ms+greatest(0,ceil(extract(epoch FROM least(clock_timestamp(),j.lease_until)-j.active_since)*1000)::int))
 FROM run_steps s
 WHERE j.run_id=sqlc.arg(run_id) AND j.status='running' AND s.run_id=j.run_id
 AND s.sequence=sqlc.arg(seq) AND j.attempts < 64

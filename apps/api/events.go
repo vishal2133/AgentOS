@@ -11,8 +11,8 @@ import (
 )
 
 // A zero step records the current job status. All writers hold the job lock.
-func recordEvent(ctx context.Context, q *db.Queries, run pgtype.UUID, step int32) error {
-	n, err := q.RecordEvent(ctx, db.RecordEventParams{RunID: run, StepNumber: step})
+func recordEvent(ctx context.Context, q *db.Queries, run pgtype.UUID, step int32, actor string) error {
+	n, err := q.RecordEvent(ctx, db.RecordEventParams{RunID: run, StepNumber: step, Actor: actor})
 	if err == nil && n != 1 {
 		return errors.New("missing execution event")
 	}

@@ -1,12 +1,33 @@
-param([ValidateSet('Api','Worker','Watch','Bootstrap','Check')][string]$Mode = 'Api')
+param([ValidateSet('Api','Worker','Watch','Bootstrap','Check','Web')][string]$Mode = 'Api',
+      [switch]$GroqFallback, [switch]$Incident, [switch]$Jarvis)
 
 $ErrorActionPreference = 'Stop'
 $previous = @{}
-foreach ($name in 'AGENTOS_WORKER_TOKEN','POSTGRES_PASSWORD','AGENTOS_PASSWORD') {
+foreach ($name in 'AGENTOS_WORKER_TOKEN','POSTGRES_PASSWORD','AGENTOS_PASSWORD','GROQ_API_KEY','AGENTOS_DEMO_KEY','AGENTOS_JARVIS') {
     $previous[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 Push-Location $PSScriptRoot
 try {
+    Remove-Item Env:AGENTOS_DEMO_KEY -ErrorAction SilentlyContinue
+    Remove-Item Env:AGENTOS_JARVIS -ErrorAction SilentlyContinue
+    if ($Jarvis -and $Mode -ne 'Api') { throw 'Jarvis is a native API option' }
+    if ($Incident -and $Mode -ne 'Api') { throw 'Incident is an API option' }
+    if ($GroqFallback -and $Mode -notin 'Watch','Worker') { throw 'Groq fallback is a worker option' }
+    if ($Mode -eq 'Web') {
+        foreach ($name in $previous.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+        }
+        Set-Location apps/web
+        npm.cmd run dev
+        if ($LASTEXITCODE) { throw 'Dashboard startup failed. Run npm.cmd ci in apps/web first.' }
+        return
+    }
+    $workerOptions = @()
+    if ($GroqFallback) {
+        $workerOptions += '--groq-fallback'
+    } else {
+        Remove-Item Env:GROQ_API_KEY -ErrorAction SilentlyContinue
+    }
     $tokenFile = Join-Path $PSScriptRoot '.env.worker'
     if ($Mode -in 'Api','Check') {
         .\dev.ps1 -Migration
@@ -30,17 +51,28 @@ try {
         $env:AGENTOS_WORKER_TOKEN = Get-Content -LiteralPath $tokenFile
         if ($env:AGENTOS_WORKER_TOKEN -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid local worker token' }
         if ($Mode -eq 'Api') {
+            if ($Jarvis) { $env:AGENTOS_JARVIS = '1' }
+            if ($Incident) { $env:AGENTOS_DEMO_KEY = Get-Content -LiteralPath .env.incident }
             Set-Location apps/api
             go run .
         } else {
             Remove-Item Env:AGENTOS_PASSWORD -ErrorAction SilentlyContinue
+            if ($GroqFallback -and !$env:GROQ_API_KEY) {
+                $groqSecret = Read-Host 'Groq API key for this worker only' -AsSecureString
+                try {
+                    if (!$groqSecret.Length) { throw 'Groq fallback requires a key. Use Watch without -GroqFallback for local inference.' }
+                    $env:GROQ_API_KEY = [System.Net.NetworkCredential]::new('', $groqSecret).Password
+                } finally {
+                    $groqSecret.Dispose()
+                }
+            }
             Set-Location apps/worker
             if ($Mode -eq 'Check') {
                 .\.venv\Scripts\python.exe -m gateway.run --help
             } elseif ($Mode -eq 'Watch') {
-                .\.venv\Scripts\python.exe -m gateway.run --watch
+                .\.venv\Scripts\python.exe -m gateway.run --watch @workerOptions
             } else {
-                .\.venv\Scripts\python.exe -m gateway.run
+                .\.venv\Scripts\python.exe -m gateway.run @workerOptions
             }
         }
     }

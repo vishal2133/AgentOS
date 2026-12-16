@@ -69,6 +69,162 @@ components:
 security:
   - session: []
 paths:
+  /v1/metrics:
+    get:
+      summary: Operator execution metrics, API latency and last worker report
+      security: [{session: []}]
+      responses:
+        '200': {description: Latest 100 owner runs plus process health, content: {application/json: {schema: {type: object}}}}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+  /v1/dashboard/stream:
+    get:
+      summary: Notify an operator of committed run changes
+      security: [{session: []}]
+      parameters:
+        - {name: Last-Event-ID, in: header, schema: {type: integer, format: int64, minimum: 0}}
+      responses:
+        '200': {description: Workspace change notifications, content: {text/event-stream: {schema: {type: string}}}}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+  /v1/runs/{id}/stream:
+    get:
+      summary: Replay and follow execution metadata with an owner session or runs:read
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Last-Event-ID, in: header, schema: {type: integer, format: int32, minimum: 0}}
+        - {name: after, in: query, schema: {type: integer, format: int32, minimum: 0}}
+      responses:
+        '200': {description: Execution events ordered by sequence, content: {text/event-stream: {schema: {type: string}}}}
+        '400': {description: Invalid cursor}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '404': {description: Run unavailable}
+  /v1/dashboard:
+    get:
+      summary: Read operator totals, UTC activity, tool policies and the latest 50 runs at an offset
+      security: [{session: []}]
+      parameters:
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, maximum: 2147483647, default: 0}}
+      responses:
+        '200':
+          description: Owner-scoped dashboard snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: {type: integer}
+                  agents: {type: integer}
+                  active: {type: integer}
+                  queued: {type: integer}
+                  pending: {type: integer}
+                  failed: {type: integer}
+                  completed: {type: integer}
+                  lab: {type: boolean}
+                  policies: {type: object}
+                  runs: {type: array, maxItems: 50, items: {type: object}}
+                  days: {type: array, items: {type: object}}
+        '400': {description: Invalid offset}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '503': {description: Snapshot unavailable}
+  /v1/audit:
+    get:
+      summary: Read the owning operator's security and execution history
+      security: [{session: []}]
+      parameters:
+        - {name: run_id, in: query, schema: {type: string, format: uuid}}
+        - {name: before, in: query, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200':
+          description: Up to 50 events in descending ID order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                properties:
+                  events:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [id, actor, run_id, event_type, metadata, created_at]
+                      properties:
+                        id: {type: integer, format: int64}
+                        actor: {type: string, enum: [operator, api_key, worker, system]}
+                        run_id: {type: string, format: uuid, nullable: true}
+                        event_type: {type: string}
+                        metadata: {type: object}
+                        created_at: {type: string, format: date-time}
+        '400': {description: Invalid filter}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '503': {description: Database unavailable}
+  /v1/approvals:
+    get:
+      summary: List the operator's requests and approval history
+      parameters:
+        - {name: status, in: query, schema: {type: string, enum: [pending, approved, denied, consumed, expired]}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, maximum: 2147483647}}
+      responses:
+        '200':
+          description: Up to 50 actions ordered newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  approvals:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string, format: uuid}
+                        run_id: {type: string, format: uuid}
+                        agent_id: {type: string, format: uuid}
+                        run_status: {type: string}
+                        status: {type: string}
+                        sequence: {type: integer}
+                        tool_name: {type: string}
+                        version: {type: integer}
+                        arguments: {type: object}
+                        evidence: {type: string}
+                        created_at: {type: string, format: date-time}
+                        expires_at: {type: string, format: date-time}
+                        decided_by: {type: string, format: uuid, nullable: true}
+                        decided_at: {type: string, format: date-time, nullable: true}
+                        expired_at: {type: string, format: date-time, nullable: true}
+                        consumed_at: {type: string, format: date-time, nullable: true}
+        '400': {description: Invalid filter}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+  /v1/approvals/{id}/approve:
+    post:
+      summary: Authorize the saved action once and queue the run
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Approved subject to execution checks and original expiry}
+        '400': {description: Invalid ID or body}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '404': {description: Request unavailable}
+        '409': {description: "Expired, decided or no longer permitted"}
+  /v1/approvals/{id}/deny:
+    post:
+      summary: Deny a pending action and fail the run
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Denied}
+        '400': {description: Invalid ID or body}
+        '401': {$ref: '#/components/responses/unauthorized'}
+        '403': {$ref: '#/components/responses/forbidden'}
+        '404': {description: Request unavailable}
+        '409': {description: Expired or already decided}
   /v1/tools:
     get:
       summary: List versioned tools and input schemas
@@ -119,7 +275,9 @@ paths:
         '404': {description: Unknown tool}
   /v1/agents/{id}/policies:
     put:
-      summary: Replace the agent tool allowlist
+      summary: Replace the agent tool policy
+      description: Operator only. Omitted tools are denied. Lists must be disjoint and contain at most 16 entries combined. Approval pauses the run for up to 15 minutes.
+      security: [{session: []}]
       parameters:
         - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
       requestBody:
@@ -135,7 +293,12 @@ paths:
                   type: array
                   uniqueItems: true
                   maxItems: 16
-                  items: {type: string, enum: [check_health]}
+                  items: {type: string, enum: [check_health, get_container_status, get_application_logs, get_resource_metrics, check_service_health, check_dependency_health]}
+                require_approval:
+                  type: array
+                  uniqueItems: true
+                  maxItems: 16
+                  items: {type: string, enum: [check_health, get_container_status, get_application_logs, get_resource_metrics, check_service_health, check_dependency_health, restart_test_container]}
       responses:
         '204': {description: Policy replaced}
         '400': {description: Invalid policy or disabled tool}
@@ -163,6 +326,14 @@ paths:
               properties:
                 task: {type: string, minLength: 1}
                 context: {type: object, nullable: true}
+                workflow:
+                  type: string
+                  enum: [incident]
+                  description: Operator session only. Requires an enabled incident lab, four iterations and eight tool calls minimum. Incompatible with fallback.
+                fallback:
+                  type: string
+                  enum: [groq]
+                  description: Operator consent for one hosted retry of the initial text request. Requires a configured worker, zero tool budget, at least two iterations and a retry slot.
       responses:
         '202':
           description: Committed submission or matching retry
@@ -209,7 +380,7 @@ paths:
                       required: [sequence, kind, attempt, step, created_at]
                       properties:
                         sequence: {type: integer}
-                        kind: {type: string, enum: [queued, running, retry_wait, completed, failed, model_started, revision, retry, tools, tool_result, final]}
+                        kind: {type: string, enum: [queued, running, retry_wait, waiting_approval, completed, failed, model_started, incident_started, revision, retry, tools, tool_result, final]}
                         attempt: {type: integer}
                         step: {type: integer, nullable: true}
                         created_at: {type: string, format: date-time}

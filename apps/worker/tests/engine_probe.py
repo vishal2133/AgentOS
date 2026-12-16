@@ -2,7 +2,8 @@ import asyncio
 import os
 import sys
 
-from gateway.contracts import MockProvider, Response, Usage
+from gateway.contracts import ErrorKind, MockProvider, ProviderError, Response, Usage
+from gateway.groq import MODEL
 from gateway.engine import Engine
 from gateway.workers import run_batch
 
@@ -15,6 +16,15 @@ def reply(action):
 
 
 async def main():
+    if sys.argv[2] in ("outage", "fallback"):
+        local = MockProvider(ProviderError(ErrorKind.TRANSIENT))
+        hosted = MockProvider(reply("final").model_copy(update={"model": MODEL}))
+        count = await run_batch(Engine(local, fallback=hosted), token=os.environ["AGENTOS_WORKER_TOKEN"],
+                                port=int(sys.argv[1]), concurrency=1)
+        assert count == 1
+        assert len(local.requests) == int(sys.argv[2] == "outage")
+        assert len(hosted.requests) == int(sys.argv[2] == "fallback")
+        return
     last = "revise" if sys.argv[2] == "limit" else "final"
     provider = MockProvider(reply("revise"), reply(last))
 

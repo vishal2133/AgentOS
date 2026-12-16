@@ -69,7 +69,12 @@ func (a *authAPI) createAgent(w http.ResponseWriter, r *http.Request, p principa
 	if !ok {
 		return
 	}
-	row, err := a.q.CreateAgent(r.Context(), in.create(p.owner))
+	var row db.Agent
+	err := a.change(r.Context(), p, "agent.created", func(q *db.Queries) (map[string]any, error) {
+		var err error
+		row, err = q.CreateAgent(r.Context(), in.create(p.owner))
+		return map[string]any{"agent_id": row.ID}, err
+	})
 	agentResult(w, row, err, 201)
 }
 
@@ -91,7 +96,12 @@ func (a *authAPI) updateAgent(w http.ResponseWriter, r *http.Request, p principa
 	if !ok {
 		return
 	}
-	row, err := a.q.UpdateAgent(r.Context(), in.patch(p.owner, id))
+	var row db.Agent
+	err := a.change(r.Context(), p, "agent.updated", func(q *db.Queries) (map[string]any, error) {
+		var err error
+		row, err = q.UpdateAgent(r.Context(), in.patch(p.owner, id))
+		return map[string]any{"agent_id": id}, err
+	})
 	agentResult(w, row, err, 200)
 }
 
@@ -100,7 +110,15 @@ func (a *authAPI) archiveAgent(w http.ResponseWriter, r *http.Request, p princip
 	if !ok {
 		return
 	}
-	count, err := a.q.ArchiveAgent(r.Context(), db.ArchiveAgentParams{ID: id, UserID: p.owner})
+	var count int64
+	err := a.change(r.Context(), p, "agent.archived", func(q *db.Queries) (map[string]any, error) {
+		var err error
+		count, err = q.ArchiveAgent(r.Context(), db.ArchiveAgentParams{ID: id, UserID: p.owner})
+		if count == 0 {
+			return nil, err
+		}
+		return map[string]any{"agent_id": id}, err
+	})
 	if err != nil {
 		reject(w, 503)
 		return

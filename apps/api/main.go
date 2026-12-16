@@ -33,20 +33,25 @@ func main() {
 		return
 	}
 	check := func(ctx context.Context) error {
-		_, err := pool.Exec(ctx, "SELECT u.id, k.name, s.expires_at, a.id, r.id, j.id, s2.sequence, f.attempt, e.sequence FROM users u, api_keys k, operator_sessions s, agents a, agent_runs r, jobs j, run_steps s2, job_failures f, run_events e LIMIT 0")
+		_, err := pool.Exec(ctx, "SELECT u.id, k.name, s.expires_at, a.id, r.id, j.id, s2.sequence, f.attempt, e.sequence, p.expires_at, au.id FROM users u, api_keys k, operator_sessions s, agents a, agent_runs r, jobs j, run_steps s2, job_failures f, run_events e, pending_tool_actions p, audit_events au LIMIT 0")
 		return err
 	}
+	host := "127.0.0.1"
+	if os.Getenv("AGENTOS_CONTAINER") == "1" {
+		host = "0.0.0.0"
+	}
 	server := &http.Server{
-		Addr:              fmt.Sprintf("127.0.0.1:%d", *port),
+		Addr:              fmt.Sprintf("%s:%d", host, *port),
 		Handler:           withWorkers(newRouter(check, pool), pool, os.Getenv("AGENTOS_WORKER_TOKEN")),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	if os.Getenv("AGENTOS_WORKER_TOKEN") != "" {
-		go watchLeases(context.Background(), pool)
+	if nativeDesktop() != nil {
+		server.WriteTimeout = 65 * time.Second
 	}
+	go watchLeases(context.Background(), pool, os.Getenv("AGENTOS_WORKER_TOKEN") != "")
 	log.Printf("Starting AgentOS API at http://%s", server.Addr)
 	log.Fatal(server.ListenAndServe())
 }
@@ -57,6 +62,9 @@ func localPool() *pgxpool.Pool {
 		log.Fatal("invalid local database configuration")
 	}
 	cfg.ConnConfig.Password = os.Getenv("AGENTOS_PASSWORD")
+	if os.Getenv("AGENTOS_CONTAINER") == "1" {
+		cfg.ConnConfig.Host, cfg.ConnConfig.Port = "db", 5432
+	}
 	if cfg.ConnConfig.Password == "" {
 		log.Fatal("run ../../dev.ps1 first")
 	}
@@ -75,7 +83,7 @@ type database interface {
 
 func newRouter(check func(context.Context) error, store database) http.Handler {
 	router := chi.NewRouter()
-	router.Route("/v1", (&authAPI{q: db.New(store), store: store}).routes)
+	router.Route("/v1", (&authAPI{q: db.New(store), store: store, desktop: nativeDesktop()}).routes)
 	router.Get("/health", health)
 	router.Get("/ready", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)

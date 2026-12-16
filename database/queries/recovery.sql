@@ -31,7 +31,8 @@ WITH failure AS (
     UPDATE jobs j SET status=CASE WHEN f.retry_at IS NULL THEN 'failed' ELSE 'retry_wait' END,
         available_at=coalesce(f.retry_at,clock_timestamp()), worker_id=NULL,lease_until=NULL,
         active_since=NULL, fencing_token=j.fencing_token+1,
-        spent_ms=coalesce((SELECT max(s.elapsed_ms) FROM run_steps s WHERE s.run_id=j.run_id),0)
+        spent_ms=greatest((SELECT max(s.elapsed_ms) FROM run_steps s WHERE s.run_id=j.run_id),
+          j.spent_ms+greatest(0,ceil(extract(epoch FROM least(clock_timestamp(),j.lease_until)-j.active_since)*1000)::int))
     FROM failure f WHERE j.id=f.job_id
     RETURNING j.run_id,j.status,f.reason
 )

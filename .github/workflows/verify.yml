@@ -1,0 +1,93 @@
+name: Verify and deliver AgentOS
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/api/go.mod
+          cache-dependency-path: apps/api/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Test worker and scripted evaluations
+        working-directory: apps/worker
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements-dev.txt
+          .venv/bin/python -m pip check
+          .venv/bin/python -m pytest -q
+          .venv/bin/python -m evaluation
+      - name: Build dashboard
+        working-directory: apps/web
+        run: |
+          npm ci
+          npm run build
+      - name: Migrate disposable PostgreSQL and test the Go API
+        run: |
+          POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+          AGENTOS_PASSWORD="$(openssl rand -hex 32)"
+          export POSTGRES_PASSWORD AGENTOS_PASSWORD
+          export AGENTOS_TEST_DB=1
+          export AGENTOS_TEST_PYTHON="$PWD/apps/worker/.venv/bin/python"
+          trap 'docker compose -f "$GITHUB_WORKSPACE/compose.yaml" -p agentos-ci down -v' EXIT
+          docker compose -p agentos-ci up -d --wait --wait-timeout 90 db
+          cd apps/api
+          go run ./cmd/migrate
+          go vet ./...
+          go test -count=1 ./...
+      - name: Exercise queue and crash recovery
+        shell: pwsh
+        run: |
+          ./tests/queue.ps1
+          ./tests/queue.ps1 -Load
+      - name: Build application images and test the isolated stack
+        run: |
+          STACK_ADMIN_PASSWORD="$(openssl rand -hex 32)"
+          STACK_API_PASSWORD="$(openssl rand -hex 32)"
+          STACK_WORKER_TOKEN="$(openssl rand -hex 32)"
+          export STACK_ADMIN_PASSWORD STACK_API_PASSWORD STACK_WORKER_TOKEN
+          docker compose -f compose.stack.yaml build api worker web
+          python tests/stack.py
+      - name: Verify restricted demo approval and denial
+        run: python demo.py --check
+      - name: Retain test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            tmp/load/*.json
+            tmp/evaluations/*.json
+          retention-days: 7
+      - name: Package verified Linux images
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        run: bash infra/docker/package.sh
+      - name: Deliver deployment bundle as a workflow artifact
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentos-linux-amd64-${{ github.sha }}
+          path: tmp/release-${{ github.sha }}/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

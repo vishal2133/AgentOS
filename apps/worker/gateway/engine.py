@@ -9,6 +9,8 @@ from pydantic import Field, ValidationError
 
 from .contracts import Contract, ErrorKind, Message, Provider, ProviderError, Request, Tool, ToolCall
 from .workers import Claim, RunFailed
+from .groq import MODEL as GROQ_MODEL
+from .incident import plan_incident
 
 
 class Decision(Contract):
@@ -25,8 +27,9 @@ RULES = (
 
 
 class Engine:
-    def __init__(self, provider: Provider):
+    def __init__(self, provider: Provider, *, fallback: Provider | None = None):
         self.provider = provider
+        self.fallback = fallback
 
     async def __call__(self, claim: Claim) -> dict:
         agent = claim.agent
@@ -36,7 +39,7 @@ class Engine:
                         for t in registry.values())
         messages = [
             Message(role="system", content=agent.instructions + "\n" + RULES),
-            Message(role="user", content=claim.input.model_dump_json()),
+            Message(role="user", content=claim.input.model_dump_json(include={"task", "context"})),
         ]
         metrics = dict(iterations=0, retries=0, input_tokens=0, output_tokens=0,
                        reserved_unknown_tokens=0, tool_calls=0)
@@ -94,13 +97,40 @@ class Engine:
                                         tool_calls=tuple(pending)))
             elif saved.kind == "final" and index == len(claim.steps):
                 return {"answer": data["answer"], "usage": metrics}
-            elif saved.kind not in ("retry", "model_started"):
+            elif saved.kind not in ("retry", "model_started", "incident_started"):
                 raise fail("invalid_checkpoint")
+        deadline -= max(claim.job.spent_ms, claim.steps[-1].elapsed_ms if claim.steps else 0) / 1000
         if claim.steps:
-            deadline -= claim.steps[-1].elapsed_ms / 1000
             await run_tools(tuple(pending))
 
+        # Only the retry immediately following a failed first local call is eligible.
+        # A persisted model_started after that retry prevents a second hosted attempt.
+        eligible = (self.fallback is not None and claim.input.fallback == "groq"
+                    and limits.max_tool_calls == 0 and not claim.tools and limits.max_retries > 0)
+        use_hosted = (eligible and len(claim.steps) == 2
+                      and claim.steps[0].kind == "model_started" and claim.steps[1].kind == "retry"
+                      and claim.steps[1].payload.get("reason") in ("transient", "rate_limit")
+                      and metrics["iterations"] == metrics["retries"] == 1)
         for step in range(metrics["iterations"], limits.max_iterations):
+            if claim.input.workflow == "incident":
+                metrics["iterations"] += 1
+                await claim.save("incident_started", {"usage": metrics.copy()})
+                calls, report = plan_incident(messages, set(registry))
+                if report:
+                    result = {"answer": report, "usage": metrics.copy()}
+                    await claim.save("final", result)
+                    return result
+                if step + 1 >= limits.max_iterations:
+                    raise fail("iteration_limit")
+                if metrics["tool_calls"] + len(calls) > limits.max_tool_calls:
+                    raise fail("tool_limit")
+                await claim.save("tools", {"calls": [c.model_dump() for c in calls],
+                                           "usage": metrics.copy()})
+                messages.append(Message(role="assistant", content="Incident checks", tool_calls=calls))
+                await run_tools(calls)
+                continue
+            hosted = use_hosted and step == 1
+            provider = self.fallback if hosted else self.provider
             slots = limits.max_tool_calls - metrics["tool_calls"]
             tools = offered if slots > 0 and step + 1 < limits.max_iterations else ()
             turn = list(messages)
@@ -128,7 +158,7 @@ class Engine:
             if seconds <= 0:
                 raise fail("timeout")
             request = Request(
-                model=agent.settings.model,
+                model=GROQ_MODEL if hosted else agent.settings.model,
                 messages=tuple(turn),
                 tools=tools,
                 response_schema=None if tools else Decision.model_json_schema(),
@@ -139,26 +169,29 @@ class Engine:
             # A crash before the reply leaves the full reservation charged.
             reserved = metrics.copy()
             reserved["reserved_unknown_tokens"] += reserve + output
-            await claim.save("model_started", {"usage": reserved})
+            await claim.save("model_started", {"usage": reserved,
+                                               "provider": "groq" if hosted else "ollama"})
             try:
                 async with asyncio.timeout(request.timeout_seconds):
-                    reply = await self.provider.chat(request)
+                    reply = await provider.chat(request)
             except TimeoutError:
                 metrics["reserved_unknown_tokens"] += reserve + output
                 raise fail("timeout") from None
             except ProviderError as exc:
                 metrics["reserved_unknown_tokens"] += reserve + output
-                if (exc.kind in (ErrorKind.TRANSIENT, ErrorKind.RATE_LIMIT)
+                if (not hosted and exc.kind in (ErrorKind.TRANSIENT, ErrorKind.RATE_LIMIT)
                         and metrics["retries"] < limits.max_retries
                         and step + 1 < limits.max_iterations):
                     delay = 0.25 * 2 ** metrics["retries"]
                     if asyncio.get_running_loop().time() + delay >= deadline:
                         raise fail("timeout") from None
                     metrics["retries"] += 1
+                    use_hosted = eligible and step == 0
                     await claim.retry(exc.kind.value, metrics.copy(), delay)
                     continue
                 raise fail(exc.kind.value) from None
 
+            timing = {"latency_ms": round(reply.latency_ms, 3)}
             metrics["input_tokens"] += reply.usage.input_tokens
             metrics["output_tokens"] += reply.usage.output_tokens
             if reply.usage.total > remaining:
@@ -175,7 +208,7 @@ class Engine:
                 if any(call.name not in registry for call in reply.tool_calls):
                     raise fail("tool_denied")
                 await claim.save("tools", {"calls": [c.model_dump() for c in reply.tool_calls],
-                                           "usage": metrics.copy()})
+                                           "usage": metrics.copy(), **timing})
                 messages.append(Message(role="assistant", content="Requesting checks.",
                                         tool_calls=reply.tool_calls))
                 await run_tools(reply.tool_calls)
@@ -190,8 +223,10 @@ class Engine:
             if len(json.dumps(answer, ensure_ascii=False).encode()) > 3200:
                 raise fail("result_too_large")
             if decision.action == "final":
-                await claim.save("final", {"answer": answer, "usage": metrics.copy()})
+                await claim.save("final", {"answer": answer, "usage": metrics.copy(), **timing})
                 return {"answer": answer, "usage": metrics}
-            await claim.save("revision", {"answer": answer, "usage": metrics.copy()})
+            if hosted:
+                raise fail("invalid_response")
+            await claim.save("revision", {"answer": answer, "usage": metrics.copy(), **timing})
             revise(answer)
         raise fail("iteration_limit")

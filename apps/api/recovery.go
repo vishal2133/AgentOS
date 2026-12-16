@@ -43,7 +43,14 @@ func recoverLocked(ctx context.Context, q *db.Queries, id pgtype.UUID, reason st
 	if err != nil {
 		return err
 	}
-	return recordEvent(ctx, q, run, 0)
+	actor := "worker"
+	if reason == "lease_expired" {
+		actor = "system"
+	}
+	if err := auditRun(ctx, q, run, actor, "job.recovery", map[string]any{"reason": reason}); err != nil {
+		return err
+	}
+	return recordEvent(ctx, q, run, 0, actor)
 }
 
 func recoverExpired(ctx context.Context, store database) error {
@@ -62,12 +69,18 @@ func recoverExpired(ctx context.Context, store database) error {
 	})
 }
 
-func watchLeases(ctx context.Context, store database) {
+func watchLeases(ctx context.Context, store database, workers bool) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
 		sweep, cancel := context.WithTimeout(ctx, 4*time.Second)
-		err := recoverExpired(sweep, store)
+		if err := expireApprovals(sweep, store); err != nil && ctx.Err() == nil {
+			log.Print("Approval expiry failed. Retrying next sweep.")
+		}
+		var err error
+		if workers {
+			err = recoverExpired(sweep, store)
+		}
 		cancel()
 		if err != nil && ctx.Err() == nil {
 			log.Print("Lease recovery failed. Retrying next sweep.")

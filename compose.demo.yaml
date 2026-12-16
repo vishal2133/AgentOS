@@ -1,0 +1,101 @@
+# Run with demo.py. Do not merge this file with the personal stack.
+x-app: &app
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  mem_limit: 192m
+  pids_limit: 64
+  cpus: 0.75
+x-simulator: &simulator
+  <<: *app
+  image: agentos-demo-api:local
+  entrypoint: ["/usr/local/bin/incidentlab"]
+  networks: [lab]
+  environment:
+    AGENTOS_DEMO_KEY: ${DEMO_LAB:?Use demo.py}
+
+services:
+  db:
+    image: agentos-demo-db:local
+    build: {context: ., dockerfile: infra/demo/db.Dockerfile}
+    networks: [storage]
+    volumes: ["demo-data:/var/lib/postgresql"]
+    mem_limit: 512m
+    environment:
+      POSTGRES_DB: agentos
+      POSTGRES_PASSWORD: ${DEMO_ADMIN:?Use demo.py}
+      AGENTOS_PASSWORD: ${DEMO_DB:?Use demo.py}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "agentos"]
+      interval: 2s
+      retries: 30
+  migrate:
+    <<: *app
+    image: agentos-demo-api:local
+    entrypoint: ["/usr/local/bin/migrate"]
+    networks: [storage]
+    environment:
+      AGENTOS_CONTAINER: "1"
+      POSTGRES_PASSWORD: ${DEMO_ADMIN:?Use demo.py}
+    depends_on:
+      db: {condition: service_healthy}
+  api:
+    <<: *app
+    image: agentos-demo-api:local
+    build: {context: ., dockerfile: infra/docker/api.Dockerfile}
+    networks: [storage, lab, control, proxy]
+    environment:
+      AGENTOS_CONTAINER: "1"
+      AGENTOS_RESTRICTED: "1"
+      AGENTOS_PASSWORD: ${DEMO_DB:?Use demo.py}
+      AGENTOS_WORKER_TOKEN: ${DEMO_WORKER:?Use demo.py}
+      AGENTOS_DEMO_KEY: ${DEMO_LAB:?Use demo.py}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      backend: {condition: service_started}
+      dependency: {condition: service_started}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18080/ready"]
+      interval: 2s
+      retries: 20
+  worker:
+    <<: *app
+    image: agentos-demo-worker:local
+    build: {context: ., dockerfile: infra/docker/worker.Dockerfile}
+    networks: [control]
+    environment:
+      AGENTOS_CONTAINER: "1"
+      AGENTOS_RESTRICTED: "1"
+      AGENTOS_WORKER_TOKEN: ${DEMO_WORKER:?Use demo.py}
+    depends_on:
+      api: {condition: service_healthy}
+  backend:
+    <<: *simulator
+    command: ["backend"]
+  dependency:
+    <<: *simulator
+    command: ["dependency"]
+    read_only: false
+    restart: "on-failure:2"
+  web:
+    <<: *app
+    image: agentos-demo-web:local
+    build: {context: ., dockerfile: infra/demo/web.Dockerfile}
+    networks: [edge, proxy]
+    ports: ["127.0.0.1:${DEMO_PORT:-18443}:8443"]
+    tmpfs: [/tmp]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 2s
+      retries: 15
+
+networks:
+  edge: {}
+  storage: {internal: true}
+  control: {internal: true}
+  lab: {internal: true}
+  proxy: {internal: true}
+volumes:
+  demo-data: {}

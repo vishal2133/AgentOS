@@ -49,6 +49,7 @@ def test_revision_and_context():
     assert result["usage"]["output_tokens"] == 40
     first, second = provider.requests
     assert first.messages[0].role == "system" and "payments" in first.messages[1].content
+    assert all(field not in first.messages[1].content for field in ("workflow", "instance", "fallback"))
     assert second.messages[:2] == first.messages and len(second.messages) == 4
     assert first.response_schema and not first.tools
 

@@ -1,0 +1,8 @@
+[
+  {"cause":"database_stopped","log":"SQL connection refused","status":"API running","memory":"40% of limit","dependency":"Database process stopped","verify":"D"},
+  {"cause":"invalid_credentials","log":"SQL login failed","status":"API running","memory":"32% of limit","dependency":"Database reachable, password authentication rejected","verify":"D"},
+  {"cause":"bad_environment","log":"Required environment variable DATABASE_URL missing","status":"API exited during configuration validation","memory":"0% of limit","dependency":"Database healthy","verify":"S"},
+  {"cause":"application_stopped","log":"Gateway cannot reach application","status":"API container manually stopped","memory":"0% of limit","dependency":"Database healthy","verify":"S"},
+  {"cause":"high_memory","log":"Allocation failed, process terminated by OOM killer","status":"API restarting","memory":"100% of limit, OOM kill recorded","dependency":"Database healthy","verify":"M"},
+  {"cause":"unhealthy_dependency","log":"Upstream request timed out","status":"API running","memory":"36% of limit","dependency":"Database healthy, payments service HTTP 503","verify":"D"}
+]

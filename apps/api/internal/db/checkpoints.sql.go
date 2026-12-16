@@ -69,7 +69,8 @@ func (q *Queries) ReadSteps(ctx context.Context, runID pgtype.UUID) ([]ReadSteps
 
 const resumeJob = `-- name: ResumeJob :execrows
 UPDATE jobs j SET status='queued', worker_id=NULL, lease_until=NULL, active_since=NULL,
-    fencing_token=j.fencing_token+1, spent_ms=s.elapsed_ms
+    fencing_token=j.fencing_token+1, spent_ms=greatest(s.elapsed_ms,
+    j.spent_ms+greatest(0,ceil(extract(epoch FROM least(clock_timestamp(),j.lease_until)-j.active_since)*1000)::int))
 FROM run_steps s
 WHERE j.run_id=$1 AND j.status='running' AND s.run_id=j.run_id
 AND s.sequence=$2 AND j.attempts < 64
@@ -113,6 +114,7 @@ SELECT j.run_id, $1::integer, j.fencing_token, $2::text, $3::jsonb,
        j.spent_ms + greatest(0,ceil(extract(epoch from clock_timestamp()-j.active_since)*1000)::int)
 FROM jobs j WHERE j.run_id=$4 AND j.status='running'
 AND j.lease_until>clock_timestamp()
+AND NOT EXISTS (SELECT 1 FROM pending_tool_actions p WHERE p.run_id=j.run_id AND p.status='approved')
 AND $1::integer=1+coalesce((SELECT max(s.sequence) FROM run_steps s WHERE s.run_id=j.run_id),0)
 ON CONFLICT DO NOTHING
 `

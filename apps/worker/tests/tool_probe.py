@@ -17,15 +17,16 @@ async def main():
     mode = sys.argv[2] if len(sys.argv) > 2 else "normal"
     if mode == "transient":
         provider = MockProvider(ProviderError(ErrorKind.TRANSIENT))
-    if mode in ("resume", "retried"):
+    if mode in ("resume", "retried", "approved"):
         provider = MockProvider(Response(**defaults, content='{"action":"final","answer":"Recovered"}'))
 
     async def execute(claim):
-        if mode == "interrupt":
+        if mode in ("interrupt", "before_call"):
             invoke = claim._invoke
 
             async def interrupt(call, version):
-                await invoke(call, version)
+                if mode == "interrupt":
+                    await invoke(call, version)
                 raise asyncio.CancelledError()
 
             claim._invoke = interrupt
@@ -34,12 +35,13 @@ async def main():
             assert result["usage"]["retries"] == 1
             assert result["usage"]["iterations"] == 2
             assert result["usage"]["reserved_unknown_tokens"] > 0
-        if mode == "resume":
+        if mode in ("resume", "approved"):
             assert len(provider.requests) == 1
             assert provider.requests[0].messages[3].role == "tool"
             assert result["usage"]["iterations"] == 2
             assert result["usage"]["tool_calls"] == 1
-            raise asyncio.CancelledError()  # lost finish after final checkpoint
+            if mode == "resume":
+                raise asyncio.CancelledError()  # lost finish after final checkpoint
         if mode == "finish":
             assert not provider.requests
         return result
@@ -48,9 +50,12 @@ async def main():
         await run_batch(execute, token=os.environ["AGENTOS_WORKER_TOKEN"],
                     port=int(sys.argv[1]), concurrency=1)
     except asyncio.CancelledError:
-        assert mode in ("interrupt", "resume")
+        assert mode in ("interrupt", "resume", "before_call")
         return
-    assert mode in ("normal", "finish", "transient", "retried")
+    if mode in ("gated", "resumed_gate", "revoked"):
+        assert len(provider.requests) == int(mode == "gated")
+        return
+    assert mode in ("normal", "finish", "transient", "retried", "approved")
     if mode != "normal":
         return
     first, second = provider.requests

@@ -72,7 +72,7 @@ WHERE id=(SELECT id FROM jobs WHERE id<>$1 ORDER BY available_at DESC LIMIT 1)`,
 	var completed int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs j JOIN agent_runs r ON j.run_id=r.id
 WHERE j.status='completed' AND r.status='completed' AND j.attempts=1
-AND r.result='{"processed":true}' AND r.completed_at IS NOT NULL`).Scan(&completed); err != nil || completed != 4 {
+AND r.result->>'answer'='processed' AND r.completed_at IS NOT NULL`).Scan(&completed); err != nil || completed != 4 {
 		t.Fatalf("completed=%d: %v", completed, err)
 	}
 

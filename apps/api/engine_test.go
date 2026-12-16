@@ -30,12 +30,47 @@ func testEngine(t *testing.T, ctx context.Context, pool *pgxpool.Pool, key strin
 	defer server.Close()
 	port := strings.TrimPrefix(server.URL, "http://127.0.0.1:")
 	agent, err := db.New(pool).CreateAgent(ctx, db.CreateAgentParams{
-		UserID: owner, Name: "engine", Instructions: "Extract the requested service from the context. Give its name only.", Provider: "ollama", Model: "qwen3:4b", MaxIterations: 2, TimeoutSeconds: 70, TokenBudget: 4096,
+		UserID: owner, Name: "engine", Instructions: "Extract the requested service from the context. Give its name only.", Provider: "ollama", Model: "qwen3:4b", MaxIterations: 2, MaxRetries: 1, TimeoutSeconds: 70, TokenBudget: 4096,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	modes := []string{"mock", "limit", "heartbeat"}
+	t.Run("HostedFallback", func(t *testing.T) {
+		session := secret("aos_s_")
+		if _, err := db.New(pool).StartSession(ctx, db.StartSessionParams{UserID: owner, TokenHash: digest(session)}); err != nil {
+			t.Fatal(err)
+		}
+		path := "/v1/agents/" + agent.ID.String() + "/runs"
+		rec := runRequest(router, "POST", path, session, "consent", `{"task":"payments","fallback":"groq"}`)
+		if rec.Code != 202 {
+			t.Fatal("fallback submission", rec.Code)
+		}
+		if runRequest(router, "POST", path, session, "consent", `{"task":"payments"}`).Code != 409 {
+			t.Fatal("changed consent accepted")
+		}
+		url := rec.Header().Get("Location")
+		for _, phase := range []string{"outage", "fallback"} {
+			cmd := exec.CommandContext(ctx, os.Getenv("AGENTOS_TEST_PYTHON"), "-m", "tests.engine_probe", port, phase)
+			cmd.Dir = "../worker"
+			cmd.Env = []string{"PYTHONUTF8=1", "AGENTOS_WORKER_TOKEN=" + token}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v %s", phase, err, out)
+			}
+			if phase == "outage" {
+				if _, err := pool.Exec(ctx, "UPDATE jobs SET available_at=now() WHERE run_id=$1 AND status='retry_wait'", strings.TrimPrefix(url, "/v1/runs/")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if !strings.Contains(runRequest(router, "GET", url+"/result", key, "", "").Body.String(), "payments") {
+			t.Fatal("missing hosted result")
+		}
+		audit := runRequest(router, "GET", "/v1/audit?run_id="+strings.TrimPrefix(url, "/v1/runs/"), session, "", "").Body.String()
+		if !strings.Contains(audit, "fallback.authorized") || strings.Count(audit, `"provider":"groq"`) != 2 || strings.Count(audit, "provider.attempt") != 2 || !strings.Contains(audit, "provider.response") || !strings.Contains(audit, "latency_ms") {
+			t.Fatal("missing provider audit")
+		}
+	})
 	if os.Getenv("AGENTOS_TEST_MODEL") == "1" {
 		modes = append(modes, "live")
 	}

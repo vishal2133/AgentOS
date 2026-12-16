@@ -2,7 +2,39 @@
 
 ## Current stage
 
-Day 14 completes the Week 2 execution infrastructure milestone. Use migration 9.
+Days 39 and 40 add an optional [local planner](README.md#jarvis-local-ai-planner) and [Windows tray listener](README.md#windows-background-assistant). A live Qwen proposal and synthesized offline wake check passed. Physical microphone and interactive tray behavior remain manual checks.
+
+Days 37 and 38 add a dedicated Windows file workspace and plans of up to five steps. See [examples and limits](README.md#jarvis-files-and-multi-step-commands).
+
+Days 35 and 36 add operator-confirmed desktop commands, web search, channel navigation and video links on Windows. See [Jarvis setup](README.md#jarvis-desktop-commands). Launch tests use a substitute process starter.
+
+Days 33 and 34 added opt-in local wake listening and session-based follow-ups. The dashboard build and Chrome simulations passed. The Python engine and local Qwen recalled a fictional app name from a prior exchange. Physical wake recognition remains a manual check.
+
+Day 32 added [spoken responses](README.md#jarvis-spoken-responses). Chrome playback simulations and the production build passed. A muted Chrome check completed a phrase using Microsoft David. Audible output remains a hardware check.
+
+Phase 2 started with [Jarvis dictation](README.md#jarvis-voice-input). The production dashboard builds and Chrome simulation passes. Physical microphone recognition remains to be checked.
+
+## Phase 1
+
+Day 30 completed local verification, packaging and [project handover](HANDOVER.md). Publication is pending. The release candidate is for local use.
+
+## Documentation
+
+Day 29 completed the [operator guide](README.md), [development reference](DEVELOPMENT.md) and [execution flow](ARCHITECTURE.md). Day 30 covers final verification, release and handover.
+
+Day 28 completed the [restricted demo evaluation](DEMO.md). The local HTTPS walkthrough passed both decision paths and browser checks. Public hosting remains on hold.
+
+## Deployment
+
+Day 27 adds [Docker deployment and continuous delivery](DEPLOYMENT.md). The isolated stack passed a local incident investigation, SSE replay, host Qwen inference and persistence after recreation. GitHub Actions has been linted locally. Hosted execution awaits a push. Day 28 evaluates a separate restricted demo. The [long-term goal](ROADMAP.md#long-term-goal) remains a voice-first JARVIS assistant.
+
+Day 26 [load testing and crash recovery](benchmarks/load.md) met the submission and status latency target in two trials and recovered all ten interrupted jobs per trial. Day 25 [incident evaluation](benchmarks/README.md) measures model behavior separately.
+
+## Week 3 handover
+
+Day 21 verified owner isolation and controlled lab failures including timeouts, redirects, malformed, oversized and unsigned responses. The disposable lab exercised denial, approval, recovery and the already healthy path. Keep the lab separate from real infrastructure. A restart receipt is bound to the lifetime of its container. Continue using migration 13 and the Go API as the sole database boundary.
+
+Days 19 and 20 add six restricted tools and a [local incident investigation](README.md#run-the-incident-demo). Migration 13 is current. Day 21 covers security and failure testing. Day 18 hosted fallback remains tested with simulated Groq requests only.
 
 ## Week 2 handover
 

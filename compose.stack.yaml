@@ -1,0 +1,98 @@
+name: agentos-stack
+
+x-runtime: &runtime
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  restart: "on-failure:3"
+
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: agentos
+      POSTGRES_PASSWORD: ${STACK_ADMIN_PASSWORD:?Use stack.ps1}
+      AGENTOS_PASSWORD: ${STACK_API_PASSWORD:?Use stack.ps1}
+    volumes:
+      - stackdata:/var/lib/postgresql
+      - ./infra/docker/init.sql:/docker-entrypoint-initdb.d/01-role.sql:ro
+    networks: [storage]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "agentos"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *runtime
+    image: agentos-api:local
+    entrypoint: ["/usr/local/bin/migrate"]
+    restart: "no"
+    environment:
+      AGENTOS_CONTAINER: "1"
+      POSTGRES_PASSWORD: ${STACK_ADMIN_PASSWORD:?Use stack.ps1}
+    networks: [storage]
+    depends_on:
+      db: {condition: service_healthy}
+
+  api:
+    <<: *runtime
+    image: agentos-api:local
+    build:
+      context: .
+      dockerfile: infra/docker/api.Dockerfile
+    environment:
+      AGENTOS_CONTAINER: "1"
+      AGENTOS_PASSWORD: ${STACK_API_PASSWORD:?Use stack.ps1}
+      AGENTOS_WORKER_TOKEN: ${STACK_WORKER_TOKEN:?Use stack.ps1}
+    networks: [storage, control, dashboard]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18080/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  worker:
+    <<: *runtime
+    image: agentos-worker:local
+    build:
+      context: .
+      dockerfile: infra/docker/worker.Dockerfile
+    environment:
+      AGENTOS_CONTAINER: "1"
+      AGENTOS_WORKER_TOKEN: ${STACK_WORKER_TOKEN:?Use stack.ps1}
+    networks: [control, inference]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://api:18080/ready',timeout=2).close()"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+
+  web:
+    <<: *runtime
+    image: agentos-web:local
+    build:
+      context: .
+      dockerfile: infra/docker/web.Dockerfile
+    networks: [dashboard]
+    tmpfs: [/tmp]
+    depends_on:
+      api: {condition: service_healthy}
+    ports: ["127.0.0.1:${STACK_PORT:-18088}:8080"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+networks:
+  storage: {internal: true}
+  control: {internal: true}
+  dashboard: {}
+  inference: {}
+volumes:
+  stackdata: {}

@@ -40,9 +40,10 @@ type AgentRun struct {
 }
 
 type AgentToolPolicy struct {
-	AgentID  pgtype.UUID `json:"agent_id"`
-	ToolName string      `json:"tool_name"`
-	Version  int32       `json:"version"`
+	AgentID         pgtype.UUID `json:"agent_id"`
+	ToolName        string      `json:"tool_name"`
+	Version         int32       `json:"version"`
+	RequireApproval bool        `json:"require_approval"`
 }
 
 type ApiKey struct {
@@ -53,6 +54,16 @@ type ApiKey struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	RevokedAt pgtype.Timestamptz `json:"revoked_at"`
 	Name      string             `json:"name"`
+}
+
+type AuditEvent struct {
+	ID        int64              `json:"id"`
+	UserID    pgtype.UUID        `json:"user_id"`
+	Actor     string             `json:"actor"`
+	RunID     pgtype.UUID        `json:"run_id"`
+	EventType string             `json:"event_type"`
+	Metadata  []byte             `json:"metadata"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type Job struct {
@@ -82,6 +93,22 @@ type OperatorSession struct {
 	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
 }
 
+type PendingToolAction struct {
+	RunID      pgtype.UUID        `json:"run_id"`
+	Sequence   int32              `json:"sequence"`
+	ToolName   string             `json:"tool_name"`
+	Version    int32              `json:"version"`
+	Arguments  []byte             `json:"arguments"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	ID         pgtype.UUID        `json:"id"`
+	Status     string             `json:"status"`
+	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
+	DecidedBy  pgtype.UUID        `json:"decided_by"`
+	DecidedAt  pgtype.Timestamptz `json:"decided_at"`
+	ConsumedAt pgtype.Timestamptz `json:"consumed_at"`
+	ExpiredAt  pgtype.Timestamptz `json:"expired_at"`
+}
+
 type RunEvent struct {
 	RunID     pgtype.UUID        `json:"run_id"`
 	Sequence  int32              `json:"sequence"`
@@ -102,9 +129,10 @@ type RunStep struct {
 }
 
 type RunToolGrant struct {
-	RunID    pgtype.UUID `json:"run_id"`
-	ToolName string      `json:"tool_name"`
-	Version  int32       `json:"version"`
+	RunID           pgtype.UUID `json:"run_id"`
+	ToolName        string      `json:"tool_name"`
+	Version         int32       `json:"version"`
+	RequireApproval bool        `json:"require_approval"`
 }
 
 type Tool struct {

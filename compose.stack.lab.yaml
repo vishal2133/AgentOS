@@ -1,0 +1,29 @@
+x-lab: &lab
+  image: agentos-api:local
+  entrypoint: ["/usr/local/bin/incidentlab"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 64m
+  cpus: 0.5
+  pids_limit: 48
+  environment:
+    AGENTOS_DEMO_KEY: ${STACK_LAB_KEY:?Use stack.ps1 Up -Lab}
+  networks: [lab]
+services:
+  api:
+    networks: [lab]
+    environment:
+      AGENTOS_DEMO_KEY: ${STACK_LAB_KEY:?Use stack.ps1 Up -Lab}
+    depends_on:
+      backend: {condition: service_started}
+      dependency: {condition: service_started}
+  backend:
+    <<: *lab
+    command: ["backend"]
+    read_only: true
+  dependency:
+    <<: *lab
+    command: ["dependency"]
+    restart: "on-failure:2"
+networks:
+  lab: {internal: true}

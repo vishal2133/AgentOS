@@ -1,0 +1,25 @@
+name: agentos-incident
+x-lab: &lab
+  image: postgres:18-alpine
+  entrypoint: ["/lab"]
+  user: "65534:65534"
+  environment:
+    AGENTOS_DEMO_KEY: ${AGENTOS_DEMO_KEY:?Use incident.ps1}
+  volumes:
+    - ./bin/incidentlab:/lab:ro
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 64m
+  cpus: 0.5
+  pids_limit: 48
+services:
+  backend:
+    <<: *lab
+    command: ["backend"]
+    read_only: true
+    ports: ["127.0.0.1:18091:8080"]
+  dependency:
+    <<: *lab
+    command: ["dependency"]
+    restart: "on-failure:2"
+    ports: ["127.0.0.1:18092:8080"]

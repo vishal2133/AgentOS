@@ -41,6 +41,7 @@ func withWorkers(public http.Handler, store database, token string) http.Handler
 			})
 		})
 		r.Post("/claim", api.claim)
+		r.Post("/providers", reportProviders)
 		r.Post("/{id}/heartbeat", api.heartbeat)
 		r.Post("/{id}/tools", api.invokeTool)
 		r.Post("/{id}/finish", api.finish)
@@ -81,7 +82,7 @@ func (a *authAPI) claim(w http.ResponseWriter, r *http.Request) {
 			history, err = q.ReadSteps(ctx, job.RunID)
 		}
 		if err == nil {
-			return recordEvent(ctx, q, job.RunID, 0)
+			return recordEvent(ctx, q, job.RunID, 0, "worker")
 		}
 		return err
 	})
@@ -154,7 +155,7 @@ func (a *authAPI) finish(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		return recordEvent(ctx, q, run, 0)
+		return recordEvent(ctx, q, run, 0, "worker")
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		reject(w, 409)
