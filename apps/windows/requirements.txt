@@ -1,0 +1,4 @@
+faster-whisper==1.2.1
+sounddevice==0.5.3
+webrtcvad-wheels==2.0.14
+numpy==2.4.6

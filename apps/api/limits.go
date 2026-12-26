@@ -95,6 +95,13 @@ func checkUsage(l db.LockToolClaimRow, history []db.ReadStepsRow, kind string, d
 		return "invalid_usage"
 	}
 	if kind == "retry" {
+		var retry struct{ Reason string }
+		if json.Unmarshal(data, &retry) == nil && (retry.Reason == "truncated" || retry.Reason == "invalid_response" || retry.Reason == "result_too_large") {
+			if last != "model_started" || u.retries != prev.retries+1 || u.iterations >= int64(l.Iterations) || u.input < prev.input || u.output <= prev.output || u.reserved != before {
+				return "retry_limit"
+			}
+			return ""
+		}
 		if u.retries != prev.retries+1 || u.input != prev.input || u.output != prev.output || u.reserved != prev.reserved || u.iterations >= int64(l.Iterations) {
 			return "retry_limit"
 		}

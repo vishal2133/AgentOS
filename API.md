@@ -1,8 +1,16 @@
 # API
 
+## Local conversation
+
+On the native Jarvis API an operator session can send `{"question":"What is my project called?","memory":true}` to `POST /v1/desktop/chat`. The API rejects auto routing and nonempty client history with memory enabled. Memory retains up to 100 exchanges and 16 short user profile statements. The server selects relevant prior messages for local inference. `GET /v1/desktop/memory` returns chronological `history` and a `profile` string array. `DELETE /v1/desktop/memory` clears both and returns 429 if inference is busy. Both routes reject API keys.
+
+On the Jarvis-enabled Windows API, POST `{"question":"What is my project called?","history":[{"question":"Remember Cedar Finch","answer":"Got it."}]}` to `/v1/desktop/chat` using the operator session. The response contains `answer`, `provider` and `reason`. Optional `"auto":true` permits hosted routing when a Groq key is configured. Questions and answers are bounded to 1000 characters each with up to three previous exchanges and a 32 KiB request limit. The endpoint shares the local planner inference slot and returns 429 when busy. Chat requires operator authentication and cannot execute actions.
+
 ## Desktop actions
 
-With the native Windows Jarvis API, an operator may POST `{"command":"I need a text editor"}` to `/v1/desktop/plan`. This accepts up to 1000 characters. Only the text enters one local Qwen request. On success, show all returned steps and confirm the ticket through the same endpoint used for exact previews. The server rejects unsupported proposals with 422, concurrent generation with 429 and provider failures with 503. No execution occurs during generation.
+For media commands send a desktop preview with `plan:true`. The returned step has `operation:"media"`, `app:"Windows"` and a validated `control`. Confirm the one-use ticket through the normal operator endpoint. Media commands accept only the fixed controls described in the README. Generated planner proposals cannot authorize them.
+
+With the native Windows Jarvis API, an operator may POST `{"command":"I need a text editor"}` to `/v1/desktop/plan`. This accepts up to 1000 characters. Exact video selections bypass inference. Other proposals use local Qwen. A video step includes a one-based `pick` and a YouTube listing URL resolved only on confirmation. On success, show all returned steps and confirm the ticket through the same endpoint used for exact previews. The server rejects unsupported proposals with 422, concurrent generation with 429 and provider failures with 503. No execution occurs during generation.
 
 For file operations and sequences send `{"plan":true,"command":"Create note Ideas saying Hello then read note Ideas"}` to the preview endpoint. Review the entire `steps` array before confirming the ticket. A bad step rejects the whole preview. One plan can run at a time. A new preview replaces the previous unconfirmed ticket.
 
@@ -198,7 +206,7 @@ Remove-Variable credential,session,admin,issued,app
 
 The example revokes its demo key. For a persistent integration, save the one-time `key` response securely before clearing variables and omit the DELETE. The list only returns metadata. Logout ends one operator session. Issued keys stay active until revoked.
 
-Sessions expire after eight hours. Only sessions may create or revoke keys. Keys support `identity:read` for /auth/me and `keys:read` for the owner's key list. Login allows ten attempts per rolling minute per process. JSON input is limited to 4096 bytes. Expect 400 for invalid bodies, 401 for missing or invalid credentials, 403 for insufficient scope and 503 for database errors.
+Standard bearer sessions expire after eight hours. The local dashboard at `http://127.0.0.1:5173` supports `remember: true` on login. This issues a 30-day HttpOnly, SameSite=Strict cookie scoped to /v1/ and returns the marker `dashboard`. Same-origin requests must also send `Authorization: Bearer dashboard`. GET /v1/auth/me validates a remembered session. Logout revokes it and clears the cookie. The restricted demo has no persistent login. Only sessions may create or revoke keys. Keys support `identity:read` for /auth/me and `keys:read` for the owner's key list. Login allows ten attempts per rolling minute per process. JSON input is limited to 4096 bytes. Expect 400 for invalid bodies, 401 for missing or invalid credentials, 403 for insufficient scope and 503 for database errors.
 
 ## Agent management
 

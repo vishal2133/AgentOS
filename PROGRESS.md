@@ -2,6 +2,10 @@
 
 ## Current stage
 
+Days 43 and 44 add opt-in [hands-free conversations](README.md#hands-free-conversation-and-automatic-replies). Live two-turn local model recall and speech synthesis to memory passed. Physical microphone and speaker interaction remains a manual check.
+
+Days 41 and 42 add [local Faster-Whisper Small and improved wake detection](README.md#windows-background-assistant) to the Windows companion. Chrome uses its own speech engine.
+
 Days 39 and 40 add an optional [local planner](README.md#jarvis-local-ai-planner) and [Windows tray listener](README.md#windows-background-assistant). A live Qwen proposal and synthesized offline wake check passed. Physical microphone and interactive tray behavior remain manual checks.
 
 Days 37 and 38 add a dedicated Windows file workspace and plans of up to five steps. See [examples and limits](README.md#jarvis-files-and-multi-step-commands).
@@ -78,3 +82,5 @@ Days 19 and 20 add six restricted tools and a [local incident investigation](REA
 ## Important finding
 
 `C:\Users\Vishal` contains an unrelated Git repository. AgentOS uses its own nested `.git` directory so it remains isolated.
+
+Days 45 and 46 added opt-in Groq chat routing, explicit Chrome overrides and confirmed YouTube video selection. Tested local Qwen and live Brave selection with mocked Groq responses.

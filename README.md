@@ -50,7 +50,102 @@ Wait for readiness before starting the worker. **First login only** — run `.\s
 3. Submit “Version 1.2 added CSV export. Version 1.2 fixed duplicate rows after reconnecting.”
 4. Open **Runs** and inspect the answer. Check for both changes, the version and zero tool calls. Wording can vary. The agent only needs the text you supplied.
 
-The dashboard keeps the session token in memory. Refreshing clears it. Use **Sign out** to revoke the session on the server.
+Open [AgentOS](http://127.0.0.1:5173/) in your usual Brave profile. On this local dashboard, **Keep me signed in for 30 days** is checked by default. Uncheck it on a shared browser to use a session that clears on reload. **Sign out** revokes the session. Anyone using a remembered profile can access the operator dashboard.
+
+Say **Hey Jarvis, open AgentOS** for the dashboard in Brave. **Open AgentOS in VS Code** still opens the project. The Windows sign-in shortcut also starts the worker and dashboard in the background. Run `.\jarvis-startup.ps1 Status` to check them.
+
+## One-click templates
+
+Open **Templates**, filter by category or search for a role, and expand **Template instructions** to read its prompt. **Create & chat** creates a local Qwen agent with no tool permissions and opens its conversation. Edit its instructions later under **Agents**. **Open existing chat** uses a same-name agent without changing it.
+
+## Automatic voice routing
+
+In unified mode, ask directly. “Explain binary search” favors DSA Mentor. “Review my code for race conditions” favors Senior Code Reviewer. “Ask me a mock interview question” favors Personal Interview Coach. “Prepare me for my upcoming backend developer interview” selects Placement Preparation when its three agents are available.
+
+The local router uses topic rules, agent names, instructions and active workflow roles. It looks at up to 200 active entries, asks for clarification on close matches and leaves unmatched requests with ordinary Jarvis chat. Explicit agent names, reports, schedules and desktop actions retain their own handling. Automatically selected runs are saved in AgentOS Chat and have tools disabled. The router itself never sends a prompt to a hosted model. Ordinary Jarvis chat still follows your existing provider settings.
+
+During a conversation try “Give me an example” or “What's its time complexity?” to continue a specialist chat. A workflow follow-up goes to its editor. Start a different topic or use an explicit agent command to switch.
+
+## Talk to AgentOS through Jarvis
+
+Start the Windows API with `.\start.ps1 -Jarvis`, the worker with `.\start.ps1 Watch` and the companion with `.\jarvis.ps1`. Use unified voice. Wake with **Hey Jarvis** or **F8**. The dashboard can stay closed.
+
+| Say | Result |
+| --- | --- |
+| “List my agents” or “List my workflows” | Hear up to twelve names |
+| “Ask my DSA Mentor to explain binary search” | Start a new agent chat |
+| “Follow up, give me a C++ example” | Continue the last completed voice chat |
+| “Run my Placement Preparation workflow for a backend interview” | Run a saved workflow and hear the editor's answer |
+| “Schedule interview practice for SQL every day at 6 PM with DSA Mentor” | Preview a recurring schedule in India time |
+| “List my agent schedules” | Hear recent schedules |
+| “Read my latest interview report” or “Check my latest job opportunities” | Hear a completed report from Schedules |
+
+Say **confirm schedule** within the 15-second listening window to save a recurring schedule. Any other reply cancels. Voice schedules use Asia/Kolkata. Use the dashboard for other time zones, pausing and deletion. For external searches use public keywords only. Nearby speech can trigger requests and reports are spoken aloud.
+
+Voice requests use local Qwen and the selected agents' knowledge without granting tools. Jarvis waits up to two minutes for a queued answer. Longer jobs continue in AgentOS Chat. Say **follow up** to address the last agent or workflow editor again. It does not rerun the workflow. The Windows device token stays restricted to desktop routes.
+
+## Schedule an agent
+
+Open **Schedules**, choose a task and agent, enter a topic, and set the local time and time zone. Select **Create schedule** to enable it. **Run now** requests an extra report without moving the next future occurrence. Pause or delete to stop subsequent submissions. Already queued jobs can finish.
+
+| Task | Input and output |
+| --- | --- |
+| Tech news | Google News India receives your topic. The digest cites recent headlines from the past seven days. Verify details in the linked articles. |
+| Remote jobs | [Remotive](https://remotive.com/remote-jobs) receives your keyword. Listings can be delayed by 24 hours. Check eligibility and availability at the source. AgentOS never submits applications. |
+| Interview practice | Local Qwen generates five questions, short answers and an exercise for the topic. |
+| Learning report | Weekly local review of up to ten recent completed chat questions for this agent from the past seven days. Prompts are shortened and included in the stored report input. |
+
+The first three tasks support daily or weekly recurrence. Each web report includes up to four links and skips links in completed reports for the same schedule over the past 30 days. Use public topics for web tasks. The Schedules page shows the latest five reports with Markdown downloads. Longer history is available through Runs.
+
+PostgreSQL stores schedules, dispatch leases and report links. The API polls every 15 seconds when worker authentication is enabled. Keep PostgreSQL, the API, a Watch worker and Ollama running. Closing the dashboard is fine. On restart, one overdue report covers missed occurrences. A schedule pauses after three interrupted submissions. Source outages or empty searches show a message and wait for the next occurrence. Each agent supports up to ten schedules. The time zone database is embedded with Go's standard library for portable wall-clock scheduling.
+
+## Research a public topic
+
+In a solo chat without attachments, open **Research**, enter a public query and choose **Search web**. Preview the results, select up to four from different publishers and click **Use sources**. Edit the report request in chat, then send. Open the numbered W links to check the evidence or use **Download report** for Markdown. Each selection applies to one message.
+
+The API sends the public query to Wikipedia, Google News, Crossref and Europe PMC. Set `BRAVE_SEARCH_API_KEY` in the API process environment and restart it to add general web search. Providers may be unavailable. The API never follows search results. Some results include only a title. Excerpts may be shortened and citations identify sources without proving claims.
+
+Searches require an operator session and allow six queries per agent per minute. Pending results are usable for 30 minutes and cleaned on later searches. PostgreSQL retains the selected excerpts and URLs with the run. Local Qwen receives the report prompt and selected evidence only, with no tools, cloud fallback, chat history or knowledge base. Verify important claims directly before relying on them.
+
+## Run a saved workflow
+
+Choose the final editor in **Chat → Chat agent**. Open **Workflows**, name the workflow, select two other agents for **Draft** and **Review**, then click **Save and use**. Send one self-contained request. The author writes a draft, the reviewer checks that draft against the request, and the editor uses both to produce the deliverable. Expand the workflow in chat to inspect the saved stages. **Download Markdown** exports only the final response.
+
+Each lead can save up to 20 workflows. Use **Turn off** for ordinary follow-ups. In another chat with the same lead, open **Workflows → Use** to select a saved definition. Deleting a definition leaves submitted runs and history intact.
+
+These workflows run locally with tools disabled. The author and reviewer get the current request and their respective references when knowledge is enabled. The reviewer also sees the draft. Only the editor receives thread history and chat attachments. Intermediate text can be shortened for the editor's context window. The lead needs at least three iterations. Allow extra iterations for retries and enough time for three sequential calls. The API snapshots active participants on submission and the worker reuses completed stages on recovery.
+
+## Collaborate in chat
+
+Select a lead in **Chat**, open **Team**, choose one or two other agents and press **Done**. Ask a self-contained question, such as “Create a four-week backend interview plan with daily coding practice and weekly design reviews.” Expand **Team contributions** to compare the individual recommendations with the lead's answer. Use **Use lead only** to return to a solo conversation. Leaving the chat resets the selection. Past messages retain the participants and their completed contributions.
+
+Each specialist gets the current question, its instructions and up to two keyword-ranked passages from its own library when knowledge search is enabled. Only the lead receives the chat history and chat attachments. The lead can quote specialist findings, so only combine agents whose recommendations you want saved in this conversation.
+
+Local Qwen runs the roles sequentially. The API verifies active ownership and snapshots the team for the queued run. The worker saves each recommendation as a revision checkpoint before streaming the lead response. Team runs disable tools and cloud fallback and share the lead's timeout, token budget and iteration limit. Allow at least one iteration per participant, plus room for retries.
+
+## Agent knowledge bases
+
+Open **Chat → Knowledge** to add reference files for the selected agent. The library is private to the operator and agent, with up to 20 distinct filenames. Start a new conversation with the same agent and ask a question. Expand **Knowledge sources** to inspect the retrieved passages, with cited IDs first. Source IDs are local to each answer. A final `[?]` means the model referenced an unavailable passage. Verify the claim against the excerpt.
+
+PostgreSQL stores text chunks and ranks them by English search terms. The worker uses the optional local Ollama model installed with `ollama pull all-minilm` to rerank up to 24 candidates by semantic similarity. This keeps inference local without a vector database. If embeddings are unavailable, keyword ranking still works. Up to six passages fit into the model prompt. Specific keywords help when searching large collections.
+
+Knowledge turns disable tools and hosted fallback. Switch search off in the dialog for the current conversation view, or use chat attachments for a separate thread-specific review. Reopening a chat enables search by default. Removing a file stops future retrieval. Prior runs keep their evidence and conversation history, so start a new chat for a clean context.
+
+## Review documents in chat
+
+Drop up to three files into the chat or use the paperclip. Preview the extracted text before sending. Try asking Resume Reviewer to suggest three edits for a backend role and cite the supporting pages. Follow-ups reuse the latest batch. Sending another batch replaces the active sources. **New chat** starts without attachments.
+
+The browser uses PDF.js in a worker for PDF text and fflate to unpack Word DOCX text. UTF-8 code, Markdown and plain text are also supported. Each file can be up to 10 MiB, with up to 200 pages per PDF and 300,000 bytes of extracted text per batch. Scanned pages need OCR first. Images and visual layout are outside the review.
+
+Original files stay in the browser. Sending saves filenames and extracted text with the run in PostgreSQL, even after you change sources. Remove secrets first. Document turns disable tools and cloud fallback. Local Qwen receives selected excerpts for long files. Ask about specific page numbers or keywords to narrow the review.
+
+## Agent conversations
+
+Open **Chat**, choose an agent and select **New chat**. You can also choose **Chat** on the agent's card. Enter sends a message. Shift + Enter adds a line. The history list is scoped to the signed-in operator and selected agent. Sign back in after reloading to reopen a thread.
+
+Each message creates a normal queued run using the agent's current instructions, limits and tool permissions. Keep the API, Watch worker, web dashboard and local Qwen running. Open **Run details** to inspect the execution or **Approvals** to review a pending action. Wait for one reply to finish before sending the next message. Older standalone runs remain in **Runs**.
+
+PostgreSQL stores chat history alongside the run records. Local Qwen uses up to six recent completed exchanges within the available context budget. Long turns can be shortened for inference. Draft text streams during text-only generation and is replaced by the validated result. Tool-enabled model calls return after validation. Chat does not opt into Groq. Avoid entering secrets in messages.
 
 ## Jarvis voice input
 
@@ -73,20 +168,115 @@ Choose **Generate plan**. Inspect all proposed paths, note text and web destinat
 
 ## Windows background assistant
 
-With the native API running in Jarvis mode, open a PowerShell terminal at the repository root. The companion runs in the signed-in Windows desktop session, independently of Chrome. Use the existing AgentOS operator password.
+The native Windows companion uses Faster-Whisper Small for both the wake phrase and English commands. A local Windows speech grammar can trigger an early greeting for a short wake phrase. Whisper must still validate the wake phrase before a command is accepted. The microphone stream pauses during the cached greeting. A continuous command skips the greeting. The browser still uses Chrome dictation. The companion works while another application has focus.
+
+### First-time speech setup
+
+From the project root, prepare the [worker Python environment](#local-dashboard) first. Use Windows PowerShell 5.1 or PowerShell 7. The setup uses a separate virtual environment and downloads approximately 486 MB of model files plus dependencies. The model and packages stay out of Git.
 
 ```powershell
+.\jarvis.ps1 -Setup
 .\jarvis.ps1 -Check
-.\jarvis.ps1
 ```
 
-1. The optional check uses a synthesized phrase and no microphone. The companion requires Windows PowerShell 5.1, Windows English (US) desktop speech recognition and microphone permission.
-2. Choose **Sign in and listen**. Keep the terminal running. Use another application while the tray icon indicates listening.
-3. Say **Hey Jarvis** separately. Wait for the window and cue. Say one command, for example “Open Calculator”. Dictation stops after one phrase or up to 25 seconds. Edit the text and optionally enable local planning.
-4. Choose **Preview command** and read every step before **Confirm plan**. Click **Listen in background** to rearm. A voice alone cannot confirm the plan.
-5. Double-click the tray icon to pause, or right-click and choose **Exit Jarvis**. Locking Windows pauses recognition. The wake window is limited to one hour. Closing the companion ends the listener. No startup task, Windows service or audio recording is installed.
+The setup is already complete on the development laptop. The optional check synthesizes five examples in memory without using the microphone. Use the following optional live test to see what the microphone hears. It displays the transcript in your terminal and never submits a command.
 
-Speech runs through the Windows desktop recognizer. It can mishear a wake phrase or command. Avoid running browser dictation and the companion on the same microphone simultaneously. If the session expires, sign in again. The background companion uses the local API on port 18080.
+```powershell
+.\jarvis.ps1 -TestMic
+```
+
+### Use the companion
+
+1. Start the native API with `.\start.ps1 -Jarvis`. Exit any previous listener from its tray menu. Run `.\jarvis.ps1` in a separate terminal. Look for **Jarvis | Faster-Whisper Small**.
+2. Leave **Remember me and listen at startup** checked to enroll this Windows account. Enter your AgentOS operator password once and choose **Sign in and listen**. Subsequent launches restore the session and start the wake listener. For a single session, uncheck the box before signing in.
+3. Say **Hey Jarvis, open Calculator** in one phrase. Alternatively say **Hey Jarvis**, wait for **Yes, Vishal?**, then say one command. The Windows companion stays in the system tray for routine voice requests. Right-click its icon for **Pause and show**, **Resume listening** or **Exit Jarvis**. It opens for sign-in, manual approvals and errors that need attention. The second stage waits up to 25 seconds and tolerates about 1.4 seconds of silence within a command.
+4. Clear voice commands automatically prepare a preview. Press Enter for typed input or Shift+Enter for a new line. Choose **Confirm plan** to run reviewed steps. Optional **Quick launch** skips confirmation for one recognized app, Google or YouTube action, including searches and videos. Nearby speech can launch apps or send queries to those sites. Quick launch also applies to a single supported action proposed automatically by local Qwen. File operations, manually requested plans and multiple steps always require review. A pending voice plan expires after 60 seconds, then unified mode resumes without executing it.
+5. Unified mode re-arms automatically. After a manual pause choose **Listen in background** to restart. Double-click the tray icon to pause or use **Exit Jarvis** to quit. Locking Windows pauses listening. A remembered session resumes on unlock only if previously listening. **Sign out and forget** disables future automatic sign-ins. Exiting the app keeps the remembered login.
+
+### Hands-free conversation and automatic replies
+
+After signing in with **Auto routing** checked, select **Test Groq** to compare squares and triangles without sending your draft or prior exchanges. The result names the provider. If you see HTTP 401, check the key in the masked API startup prompt. HTTP 429 indicates rate limiting. A missing key requires restarting the API with `-Jarvis -GroqFallback`.
+
+Start Ollama with qwen3:4b installed. Use two PowerShell windows at the repository root. Start `.\start.ps1 -Jarvis` in one and `.\jarvis.ps1` in the other. Chat calls the local Python provider through Go. The web dashboard and Watch worker can stay closed.
+
+1. Leave **Unified voice + automatic re-listening** enabled. When signed in, press **F8** from any app or say **Hey Jarvis**. F8 starts command capture silently. After a standalone Hey Jarvis, wait for the spoken greeting. On laptops with media keys, try **Fn + F8**. While Jarvis is running, Windows reserves F8 for Jarvis if available. If registration fails, the tray shows a warning and voice wake still works.
+2. Say “Hey Jarvis, my project is called Cedar Finch. Suggest a tagline.” Jarvis closes the microphone and reads the answer aloud.
+3. After the reply, ask “Can you make it shorter?” without repeating the wake phrase. Successful spoken replies and hands-free commands give you **two minutes** for the next request, renewed after each successful turn. Nearby speech can trigger Quick launch. After two minutes of silence, **Stop listening** or **That's all**, the conversation clears and Jarvis waits for the wake phrase or F8. Calendar approval still requires **Confirm calendar** within 15 seconds. F8 cannot approve a plan.
+4. Say **Stop listening** to return to wake-word mode. The microphone remains active for wake detection. Use **Pause and show** in the tray or click **Stop** to switch off the microphone. After unclear speech or a failed request, unified mode discards the command and waits for a fresh **Hey Jarvis**. It never repeats the failed action automatically. Manual stop, a Windows lock, expired authentication and hardware failure pause listening. The one-hour listening limit applies to single-session sign-ins. A new listening session starts with empty context.
+
+Checkbox settings persist per Windows user in `%LOCALAPPDATA%\AgentOS\Jarvis\preferences.json`. Only preferences are saved there. Sign in after launching the companion to begin listening. Quick launch starts off until selected. Local memory disables cloud routing. Unified mode accepts natural wording such as “Could you pull up YouTube for me?”, “I want to watch Sidemen Hide and Seek” and “Turn it down please”. If a recognized desktop request misses the exact command parser, Jarvis asks local Qwen to propose a plan. Only one eligible app, search, video, calculation or media control can run under Quick launch. To force planning manually, disable unified mode and select **Plan with local Qwen**. Ordinary replies show only the answer. Ask “why” or “explain” for more detail. **Test Groq** still shows the provider and route for troubleshooting. Chat has no tools and never confirms a plan. For optional cloud routing, restart the API with `.\start.ps1 -Jarvis -GroqFallback`, enter the key at the masked prompt and enable **Auto routing** in conversation mode. Complex questions may go directly to Groq. Eligible local failures may trigger a hosted retry. The question and up to three previous exchanges can leave your computer. Keep routing off for sensitive conversations. Local chat turns bypass run history. The last visible exchange remains on the form until cleared or replaced.
+
+### Interrupting speech and remembering conversations
+
+Enable **Listen on Windows default mic during speech** before starting unified mode. While Jarvis speaks, a local Windows English recognizer accepts three phrases. **Jarvis stop** skips the reply and continues the normal listening cycle. **Jarvis stop listening** or **Stop listening** ends the conversation and returns to wake-word mode. The **Skip** and **Stop** buttons work without voice interruption enabled. Use headphones if speaker audio interferes. The interruption recognizer uses the Windows default input even if you selected a different Whisper microphone.
+
+Select **Local memory** before listening to store up to 100 successful question and answer pairs in local PostgreSQL. Jarvis uses two recent exchanges and up to two older keyword matches when the history is long. Up to 16 short personal statements stay in a separate profile even when their chats expire. Try “Call me Vishal”, “My favorite programming language is Python”, “I prefer short examples” or “Remember that I study robotics”. A new name or favorite for the same category replaces the previous profile entry. Older statements can remain in chat history until cleared or rotated out. Use **Review** to inspect both. This setting disables Groq and only uses Qwen. The text survives closing the companion and restarting the API. Local memory starts off and remembers your choice after restarting. Unchecking it leaves saved exchanges in place. Avoid entering secrets. Audio and desktop commands are excluded.
+
+Double-click the tray icon to pause. **Review** shows stored text and **Clear** asks before deleting all chats and preferences. Clear does not turn off future saving. Skipping playback leaves the generated answer in memory.
+
+### Daily work and study
+
+See [Connect Calendar, Spotify and YouTube](CONNECTIONS.md) for account setup, saved playlist nicknames, playback requirements and disconnection. Only the three greeting commands request calendar events.
+
+The native companion supports **Add task revise arrays**, **List my tasks**, **Complete task 1** and **Reopen task 1**. Use the number Jarvis reads back. These tasks persist in PostgreSQL independently of chat memory. Jarvis reads up to five pending tasks at a time. Only **Good morning**, **Good afternoon** or **Good evening** trigger a spoken briefing with the date, time and optional weather and India news. **Open my calendar** opens Google Calendar separately.
+
+Optional briefing settings live outside the repository in `%LOCALAPPDATA%\AgentOS\Jarvis\briefing.json`. Set `Current` and `Next` to objects with `Name`, `Latitude`, and `Longitude`. Set `SwitchDate` to a YYYY-MM-DD date at midnight India time and `IndiaNews` to a boolean. On request, [Open-Meteo](https://open-meteo.com/) receives rounded city coordinates and [BBC India](https://feeds.bbci.co.uk/news/world/asia/india/rss.xml) supplies headlines. No task titles are sent to these feeds.
+
+Say **Let's start working**, **Start my workday**, or **Start my morning routine**. Jarvis opens this AgentOS checkout in VS Code and launches GitHub, Google Calendar and LeetCode in Brave. It reads up to five of today's pending tasks, including overdue and undated work, and starts a 25-minute focus timer if the session timer is free. An existing timer stays in place. Say **Check my timer** or **Cancel timer**. Add **in Chrome** to the routine to change browsers for one session. Quick launch skips confirmation only when the full routine matches your settings. Weather and news remain greeting-only.
+
+Run `.\work-routine.ps1` to view the profile. For example, `.\work-routine.ps1 -Minutes 50 -Tabs GitHub,ChatGPT,'Google Calendar'` changes it for the next invocation. Choose 1–180 minutes and one to three distinct tabs from GitHub, Google Calendar, LeetCode, ChatGPT, Gmail, Google Drive, Stack Overflow, Go docs, Python docs or Docker docs. The profile is stored in your Windows account under `%LOCALAPPDATA%\AgentOS\Jarvis\work-routine.json`.
+
+**Search Spotify for jazz** opens Spotify search. **Open my playlists** opens your playlist collection. Use existing media controls for playback.
+
+For practice, ask **Interview me on Go concurrency** and answer during the follow-up window. For debugging, type **Explain this error** followed by the error message. Only share code you intend the selected provider to see. Jarvis cannot see your editor.
+
+**Set brightness to 40 percent** uses the built-in display if supported. **Minimize all windows** and **Restore windows** use Windows Explorer. **Take a screenshot** requires confirmation and saves a PNG of the primary screen under Pictures in Jarvis Screenshots. Check the screen for private information first.
+
+In unified mode, say **Hey Jarvis** before a new request. Typed requests work too.
+
+| Example | Result |
+| --- | --- |
+| Open AgentOS in VS Code | Opens the local project folder |
+| Open my downloads | Opens the Downloads folder in Explorer |
+| Search GitHub for Go job queues | Searches public repositories |
+| Find two sum on LeetCode | Opens the problem search |
+| Search Stack Overflow for Python type hints | Opens search results |
+| Open Go docs / Python docs / Docker docs / PostgreSQL docs | Opens the documentation |
+| Open my calendar / Gmail / Google Drive / ChatGPT | Opens the website in Brave, or add “in Chrome” |
+| Check my battery / Check disk space | Reads Windows battery or system drive status locally |
+| What time is it / What's today's date | Reads the local clock |
+| Start a focus session / Start a short break | Starts a 25-minute or 5-minute timer |
+| Remind me to stretch in ten minutes | Sets a local reminder |
+| Check my timer / Cancel my timer | Reports time remaining or cancels |
+
+The companion supports one countdown at a time, from one second to 24 hours. It uses a sound and tray notification. Keep the companion running. Closing it discards the countdown, and a locked or sleeping laptop delays alerts. Reminders do not create calendar entries. Website shortcuts only open pages and send any requested search terms to the selected site.
+
+### YouTube and Windows media controls
+
+Say “Open YouTube and play Sidemen Hide and Seek” or “Play the video titled Sidemen Hide and Seek” to search for a title and open the first eligible video. Searches use an isolated profile so the ranking can differ from your signed-in results. “Search YouTube for Sidemen Hide and Seek” displays the results without choosing one. Quick launch allows a spoken play request to send its search terms to YouTube without a second click.
+
+Say “Open Calculator and calculate 6 into 8 plus 4” to launch Windows Calculator and hear the result in unified mode. Jarvis displays the answer in its own window. “Calculate 6 times 8 plus 4” leaves Calculator closed. Use digits with plus, minus, into, times or divided by. Products and divisions are evaluated first.
+
+In unified mode, say “Hey Jarvis, can you open YouTube and play a Sidemen video?” Jarvis looks for the named channel and opens its first eligible upload in Brave. Add “in Chrome” to override. Try “Play a video from @Sidemen” for a precise handle.
+
+Say **Hey Jarvis** before each new control after a launch. With **Quick launch** enabled a single supported control can run without another click. Anyone nearby can trigger it. Otherwise check the preview and confirm. Close competing players if Windows targets the wrong session.
+
+| Request | Effect |
+| --- | --- |
+| Pause the video / Resume the video | Pause or play the active Windows media session |
+| Skip this video / Previous video | Next or previous item if the player supports it |
+| Fast forward / Rewind | Seek ten seconds if the player exposes a seek range |
+| Volume up / Volume down | Change the default Windows output by five percentage points |
+| Set volume to 35 percent | Set the default output level between 0 and 100 |
+| Mute / Unmute | Mute or unmute the default Windows output |
+
+Volume changes affect other applications too. Playback commands use Windows media sessions and cannot bypass ads or force a player to support skipping. The companion’s **Skip** button only interrupts Jarvis’s own spoken reply.
+
+### Microphone troubleshooting
+
+Use `.\jarvis.ps1 -ListMics` to see input devices. If the default is wrong, try `.\jarvis.ps1 -TestMic -Microphone 1` with the ID of a microphone from that list. Pass the same ID to `.\jarvis.ps1 -Microphone 1`. Avoid stereo mix and speaker loopback devices. Check Windows microphone permissions, pause other listeners and try again close to the microphone. IDs can change after reconnecting devices.
+
+While armed, voice activity triggers local transcription of nearby speech to check for the wake phrase. The companion discards unrelated transcripts, keeps audio in memory and does not send it to a cloud service. English recognition can still mishear names and accents. Watch the transcript before asking Qwen to plan.
 
 ## Optional Groq for agents
 
@@ -101,13 +291,15 @@ Type a command, select an example or choose **Enable Hey Jarvis** and say “Hey
 | Example | What opens |
 | --- | --- |
 | Open Calculator / Open Notepad / Open Chrome | The named Windows app |
-| Search Google for C++ tutorials | Google results in Chrome |
+| Search Google for C++ tutorials | Google results in Brave |
 | Open YouTube and search for piano lessons | YouTube search results |
 | Open YouTube channel @NASA | Videos tab for that handle |
 | Search channel @NASA for space walks | Search within that channel |
 | Play followed by a YouTube watch, Shorts or youtu.be link | The video page, without tracking or playlist parameters |
 
-Select a result yourself when searching by title. A successful launch means Windows accepted the request. Browser settings, sign-in or consent may affect playback. Chrome uses its normal profile and the selected site receives the query. AgentOS does not inspect your tabs. The fixed installation paths are `C:\Windows\System32\calc.exe`, `C:\Windows\System32\notepad.exe` and `C:\Program Files\Google\Chrome\Application\chrome.exe`.
+Try “Open YouTube and play a video of Khan Academy” for a recent upload or “Open YouTube and play algebra from Khan Academy” for a topic. Jarvis searches public YouTube channel cards by normalized name or handle and checks that channel’s videos or search page. If a channel name fails or is ambiguous, specify its exact @handle. YouTube receives the channel name and any topic. Playback depends on browser autoplay and sign-in settings.
+
+Jarvis uses Brave by default. Add "in Chrome" to request Chrome explicitly. This leaves your Windows default unchanged. Try "Search YouTube for piano lessons then play the second video" or "Play the latest video from @NASA". Review the query and rank before confirmation. Selection requires installed web dependencies (`npm.cmd ci --prefix apps/web`). A temporary browser profile finds eligible videos ranked first through fifth. Results may differ from your signed-in feed. The selected watch page opens in the regular browser. Consent screens and playback settings may require interaction.
 
 ## Jarvis files and multi-step commands
 

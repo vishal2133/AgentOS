@@ -1,0 +1,392 @@
+"""Local-only Jarvis listener. No credentials, transcript files or action APIs."""
+import base64
+from collections import deque
+import io
+import json
+import os
+from pathlib import Path
+from queue import Empty, Full, Queue
+import re
+import sys
+import threading
+import time
+
+import numpy as np
+import webrtcvad
+
+RATE = 16000
+FRAME = 480  # 30 ms at 16 kHz
+WAKE_PAUSE = 18
+COMMAND_PAUSE = 27
+TURN_PAUSE = 24
+APPROVAL_PAUSE = 48
+FOLLOWUP_SECONDS = 120
+KEY_WAKE = threading.Event()
+WAKE = re.compile(r"^hey[,\s-]+jar\s*vi\s*s\b[\s,.!?:-]*", re.IGNORECASE)
+MODEL = Path(__file__).resolve().parent / "data" / "small"
+
+
+def emit(state, text=""):
+    if sys.argv[1:2] == ["--test-mic"]:
+        messages = {
+            "ready": "Ready for Hey Jarvis (30 seconds).",
+            "listening": "Wake detected. Say your command now.",
+            "processing": "Microphone off. Transcribing locally...",
+            "draft": "Heard: " + text,
+            "review": "Uncertain: " + text,
+            "timeout": "No wake phrase detected. Try a different microphone.",
+            "unclear": "Command unclear. Try again in a quieter room.",
+        }
+        print(messages.get(state, state), flush=True)
+        return
+    print(json.dumps({"state": state, "text": text}, ensure_ascii=True), flush=True)
+
+
+def phrase(frames, pause_frames):
+    """Keep pre-roll and wait for sustained speech, not a click or short breath."""
+    vad = webrtcvad.Vad(2)
+    pre = deque(maxlen=12)
+    recent = deque(maxlen=8)
+    noise = deque(maxlen=60)
+    parts = []
+    quiet = voiced = 0
+    for frame in frames:
+        samples = np.frombuffer(frame, dtype="<i2").astype(np.float32)
+        level = float(np.sqrt(np.mean(samples * samples)))
+        speech = vad.is_speech(frame, RATE)
+        if not parts and not speech:
+            noise.append(level)
+        floor = min(450, max(40, 1.65 * float(np.median(noise)))) if noise else 40
+        audible = speech and level > floor
+        if not parts:
+            pre.append(frame)
+            recent.append(audible)
+            if sum(recent) < 5:
+                continue
+            parts.extend(pre)
+            voiced = sum(recent)
+        else:
+            parts.append(frame)
+            voiced += int(audible)
+            quiet = 0 if audible else quiet + 1
+            # Count 30 ms frames, excluding trailing silence. Give longer
+            # utterances more room to breathe without delaying short replies.
+            threshold = pause_frames
+            if pause_frames == WAKE_PAUSE and len(parts) - quiet > 56:
+                threshold = COMMAND_PAUSE
+            elif pause_frames == TURN_PAUSE:
+                length = len(parts) - quiet
+                threshold = 40 if length > 160 else 32 if length > 72 else TURN_PAUSE
+            if quiet >= threshold:
+                break
+            if len(parts) >= 800:
+                return None
+    if voiced < 8:
+        return None
+    audio = np.frombuffer(b"".join(parts), dtype="<i2").astype(np.float32) / 32768
+    # Lift quiet voices without amplifying an already loud signal.
+    return audio * min(4.0, 0.85 / max(0.01, float(np.abs(audio).max())))
+
+
+LAUNCH = re.compile(
+    r"(?:please )?(?:open|launch|start) (?:my )?"
+    r"(?:you ?tube|google|brave|chrome|calculator|notepad|vs code|chess|net ?mirror|"
+    r"git ?hub|leeet ?code|leet ?code|g ?mail|mails?|anime)"
+    r"(?: in (?:brave|chrome))?(?: please)?", re.I)
+
+
+def launch_text(text):
+    return " ".join(text.lower().strip(" .!?,").split())
+
+
+def decode(model, audio, waiting):
+    if audio is None:
+        return None
+    segments, _ = model.transcribe(
+        audio, language="en", beam_size=3 if waiting or len(audio) <= RATE * 4 else 5, temperature=0.0,
+        condition_on_previous_text=False, without_timestamps=True,
+        hotwords=None if waiting else "Calculator, Notepad, Brave, Chrome, YouTube, Google, Jarvis, Sidemen, pause, resume, skip, volume, mute, unmute",
+    )
+    rows = list(segments)
+    if not rows or any(s.no_speech_prob > 0.8 or s.avg_logprob < -1.25 for s in rows):
+        return None
+    text = " ".join(s.text.strip() for s in rows).strip()
+    if not text or len(text) > 1000:
+        return None
+    if waiting:
+        hit = WAKE.match(text)
+        if not hit or rows[0].avg_logprob < -0.9:
+            return None
+        text = text[hit.end():].strip()
+    uncertain = any(s.avg_logprob < -0.65 or s.no_speech_prob > 0.45 for s in rows)
+    # Recheck only bounded, fixed launches. Never promote free-form or compound
+    # requests. The companion still requires Quick Launch and a validated plan.
+    name = launch_text(text)
+    if (uncertain and LAUNCH.fullmatch(name) and len(audio) <= 8 * RATE
+            and all(s.avg_logprob >= -0.95 and s.no_speech_prob <= 0.6 for s in rows)):
+        retry, _ = model.transcribe(
+            np.pad(audio, (RATE // 5, RATE // 4)), language="en", beam_size=1,
+            temperature=0.0, condition_on_previous_text=False, without_timestamps=True)
+        second = list(retry)
+        heard = " ".join(s.text.strip() for s in second).strip()
+        if waiting:
+            if not WAKE.match(heard):
+                return text, True
+            heard = WAKE.sub("", heard, count=1)
+        if (launch_text(heard) == name and
+                all(s.avg_logprob >= -0.9 and s.no_speech_prob <= 0.45 for s in second)):
+            uncertain = False
+    return text, uncertain
+
+
+def microphone(frames, lost, duration):
+    end = time.monotonic() + duration
+    while time.monotonic() < end:
+        if lost.is_set():
+            raise RuntimeError("input overflow")
+        try:
+            yield frames.get(timeout=1)
+        except Empty as exc:
+            raise RuntimeError("input disconnected") from exc
+
+
+def speech_buffered(frames):
+    """Do not talk over a command that began while Whisper was decoding."""
+    with frames.mutex:
+        queued = list(frames.queue)
+    vad = webrtcvad.Vad(2)
+    for frame in queued:
+        # A single sharp sample can exceed the peak threshold in a quiet room.
+        samples = np.frombuffer(frame, "<i2").astype(np.float32)
+        if (vad.is_speech(frame, RATE) and np.max(np.abs(samples)) > 180
+                and np.sqrt(np.mean(samples * samples)) > 40):
+            return True
+    return False
+
+
+def acknowledge(stream, frames, reply):
+    if reply is None or speech_buffered(frames):
+        return False
+    stream.stop()
+    try:
+        # Check once more after capture stops, including the final callback.
+        if speech_buffered(frames):
+            return False
+        while not frames.empty():
+            frames.get_nowait()
+        emit("wake_ack")
+        if reply.get(timeout=5) != "ack":
+            raise RuntimeError("Wake playback interrupted")
+        return True
+    finally:
+        stream.start()
+
+
+def early_reply(audio, stream, frames, reply):
+    # The local grammar is only a latency hint. It never approves speech
+    # or commands. Whisper still validates the original utterance below.
+    if reply is None or audio is None or len(audio) > RATE * 2 or speech_buffered(frames):
+        return False
+    emit("wake_probe", base64.b64encode((audio * 32767).astype("<i2")).decode("ascii"))
+    decision = reply.get(timeout=5)
+    if decision not in ("match", "miss"):
+        raise RuntimeError("Unexpected wake response")
+    return decision == "match" and acknowledge(stream, frames, reply)
+
+
+class KeyWake(Exception):
+    """Discard audio captured before the shortcut was pressed."""
+
+
+def wake_frames(frames, lost, duration):
+    for frame in microphone(frames, lost, duration):
+        if KEY_WAKE.is_set():
+            KEY_WAKE.clear()
+            raise KeyWake
+        yield frame
+
+
+def listen(model, device, seconds=3600, followup=False, reply=None):
+    import sounddevice as sd
+
+    # Retain the beginning of a command spoken while the wake phrase is decoding.
+    frames = Queue(maxsize=250)
+    lost = threading.Event()
+
+    def capture(data, count, timing, status):
+        if status.input_overflow or count != FRAME:
+            lost.set()
+        try:
+            frames.put_nowait(bytes(data))
+        except Full:
+            lost.set()
+
+    with sd.RawInputStream(samplerate=RATE, channels=1, dtype="int16",
+                           blocksize=FRAME, device=device, callback=capture) as stream:
+        KEY_WAKE.clear()
+        emit("listening" if followup else "ready")
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            if followup:
+                pause = TURN_PAUSE if seconds == FOLLOWUP_SECONDS else APPROVAL_PAUSE
+                audio = phrase(microphone(frames, lost, seconds), pause)
+                result = None
+                if audio is not None and reply is not None and seconds == FOLLOWUP_SECONDS:
+                    result = decode(model, audio, False)
+                    if result and WAKE.fullmatch(result[0]):
+                        acknowledge(stream, frames, reply)
+                        emit("listening")
+                        audio = phrase(microphone(frames, lost, 25), TURN_PAUSE)
+                        result = None
+                    elif result is None:
+                        emit("unclear")
+                        return "retry"
+                break
+            try:
+                audio = phrase(wake_frames(frames, lost, until - time.monotonic()), WAKE_PAUSE)
+            except KeyWake:
+                # Discard buffered pre-key audio, without playing a voice greeting.
+                with frames.mutex:
+                    frames.queue.clear()
+                emit("listening")
+                audio = phrase(microphone(frames, lost, 25), TURN_PAUSE)
+                result = None
+                break
+            greeted = early_reply(audio, stream, frames, reply)
+            result = decode(model, audio, True)
+            if result is None:
+                if greeted:
+                    emit("ready")
+                continue
+            if result[0]:
+                break
+            if lost.is_set():
+                raise RuntimeError("audio was interrupted")
+            if not greeted:
+                acknowledge(stream, frames, reply)
+            emit("listening")
+            audio = phrase(microphone(frames, lost, 25), TURN_PAUSE)
+            result = None
+            break
+        else:
+            emit("timeout")
+            return
+    if lost.is_set():
+        raise RuntimeError("audio was interrupted")
+    if result is None:
+        if followup and audio is None:
+            emit("idle")
+            return "idle"
+        emit("processing")
+        result = decode(model, audio, False)
+    if not result or not result[0]:
+        emit("unclear")
+        return "retry"
+    text, uncertain = result
+    if followup:
+        text = WAKE.sub("", text, count=1)
+        if not text:
+            emit("unclear")
+            return "retry"
+    emit("review" if uncertain else "draft", text)
+    return "retry" if uncertain else True
+
+
+def check(model):
+    from faster_whisper.audio import decode_audio
+
+    passed = []
+    for index, line in enumerate(sys.stdin.buffer):
+        audio = decode_audio(io.BytesIO(base64.b64decode(line)), sampling_rate=RATE)
+        padded = np.pad(audio, (RATE // 2, RATE * 2))
+        if index == 4:
+            padded = padded * 0.18 + np.random.default_rng(41).normal(0, 0.001, len(padded))
+        raw = (padded * 32767).astype("<i2").tobytes()
+        frames = (raw[i:i + 960] for i in range(0, len(raw) - 959, 960))
+        sample = phrase(frames, WAKE_PAUSE)
+        result = decode(model, sample, index != 1)
+        print(json.dumps(result), flush=True)
+        text = result[0].lower() if result else None
+        passed.append([
+            text == "",
+            "calculator" in (text or ""),
+            "notepad" in (text or ""),
+            text is None,
+            "calculator" in (text or ""),
+            "youtube" in (text or "").replace(" ", "") and not result[1],
+        ][index])
+    if len(passed) != 6 or not all(passed):
+        sys.exit(1)
+    print("Local speech checks passed (synthetic audio, no microphone).")
+
+
+def parent_guard(resume=None):
+    # Closing the pipe ends capture even if the Windows launcher disappears.
+    while resume is not None:
+        signal = sys.stdin.buffer.readline(16).removeprefix(b"\xef\xbb\xbf").rstrip(b"\r\n")
+        if signal == b"hotkey":
+            KEY_WAKE.set()
+            continue
+        if signal not in (b"next", b"wake", b"ack", b"match", b"miss", b"approval"):
+            break
+        try:
+            resume.put_nowait(signal == b"next" if signal in (b"next", b"wake") else signal.decode("ascii"))
+        except Full:
+            break
+    if resume is None:
+        sys.stdin.buffer.read(1)
+    os._exit(0)
+
+
+def conversation(model, device, resume):
+    # Never open a follow-up stream before the companion finishes speaking.
+    followup = False
+    while True:
+        seconds = 15 if followup == "approval" else FOLLOWUP_SECONDS if followup else 3600
+        result = listen(model, device, seconds, followup=bool(followup), reply=resume)
+        if not result:
+            return
+        try:
+            # Agent workflows can take two minutes before a long spoken report.
+            followup = resume.get(timeout=480)
+            if not isinstance(followup, bool) and followup != "approval":
+                return
+        except Empty:
+            return
+        if followup and result in ("idle", "retry"):
+            return
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--devices":
+        import sounddevice as sd
+        for i, entry in enumerate(sd.query_devices()):
+            if entry["max_input_channels"]:
+                print(i, entry["name"], sd.query_hostapis(entry["hostapi"])["name"])
+        sys.exit(0)
+    if sys.argv[1] in ("--listen", "--conversation"):
+        resume = Queue(maxsize=1)
+        threading.Thread(target=parent_guard, args=(resume,), daemon=True).start()
+    try:
+        from faster_whisper import WhisperModel
+        model = WhisperModel(str(MODEL), device="cpu", compute_type="int8",
+                             cpu_threads=6, local_files_only=True)
+    except Exception:
+        emit("model_error")
+        sys.exit(1)
+    if sys.argv[1] == "--check":
+        check(model)
+    elif sys.argv[1] in ("--listen", "--test-mic", "--conversation"):
+        try:
+            device = int(sys.argv[2])
+            device = None if device == -1 else device
+            if sys.argv[1] == "--conversation":
+                conversation(model, device, resume)
+            else:
+                if sys.argv[1] == "--test-mic":
+                    listen(model, device, 30)
+                else:
+                    listen(model, device, reply=resume)
+        except Exception:
+            emit("audio_error")
+            sys.exit(1)

@@ -1,5 +1,9 @@
 # Testing
 
+## Conversation and spoken answers
+
+Use `.\jarvis.ps1 -Check` for speech output to memory and stop-phrase checks. The companion unit suite covers the pause between turns and the ten-turn limit. Run `.\tests\week1.ps1` with `AGENTOS_TEST_CHAT=1` in a fresh terminal for an optional two-turn authenticated Qwen recall check. For a hardware check try the [conversation walkthrough](README.md#hands-free-conversation-and-automatic-replies). Verify that the microphone closes before playback, that a follow-up needs no wake phrase and that Stop prevents another turn.
+
 ## Local planner and Windows listener
 
 Run `.\tests\week1.ps1` for proposal schema, validation and API authorization tests. With Ollama running, use the following optional check in a fresh PowerShell window. It proposes a synthetic two-step plan and performs no desktop actions.
@@ -10,7 +14,7 @@ $env:AGENTOS_TEST_PLANNER = '1'
 try { go test -count=1 -run TestLiveLocalPlanner . } finally { Remove-Item Env:AGENTOS_TEST_PLANNER }
 ```
 
-From the repository root, `.\jarvis.ps1 -Check` compiles the companion and verifies the offline wake grammar with an in-memory speech sample. The Chrome fixture in `apps/web/voice-test.mjs` checks preview without auto-execution. Verify microphone accuracy, window focus, tray pause, Windows lock and exit using the [companion walkthrough](README.md#windows-background-assistant). Cancel the first preview before testing any real action.
+From the repository root, `.\jarvis.ps1 -Check` exercises actual Faster-Whisper Small on five synthetic clips with no microphone. In `apps/windows`, run `.\.venv\Scripts\python.exe -m unittest -v test_speech` for silence, clicks, timing, strict wake matching, confidence handling, buffered speech and parent shutdown. Run `.\jarvis.ps1 -TestMic` from the root to compare spoken commands with the transcript without executing actions. These checks do not measure real-world word error rates. See [companion setup](README.md#windows-background-assistant). The separate Chrome fixture in `apps/web/voice-test.mjs` covers the browser preview.
 
 ## Files and desktop sequences
 
@@ -178,3 +182,5 @@ Ollama 0.40.22 served qwen3:4b (359d7dd4bcda) on an RTX 4050 Laptop GPU. Ollama 
 Two requests to /api/chat at temperature zero with think=false exhausted 128 output tokens without a structured call. With /no_think appended and the cap raised to 768, the model returned check_health with the correct service argument for payments (6.26 s, 365 tokens) and orders (6.10 s, 371 tokens). Both settings changed together, so the test cannot isolate their effects. No tools ran. These samples do not establish reliability.
 
 Mandatory scenarios include revoked-key rejection, duplicate submission handling, exclusive job claiming, stale-worker rejection, authorization denial, approval expiry, bounded model retry, iteration limits, restart durability, and prompt-injection resistance.
+
+From `apps/api` run `$env:AGENTOS_TEST_VIDEO=1` then `go test -run TestLiveBraveSelection -count=1` for live YouTube selection with Brave. This contacts YouTube without opening a personal tab.

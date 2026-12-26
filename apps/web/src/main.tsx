@@ -19,6 +19,11 @@ import {
   Menu,
   Server,
   Settings2,
+  GraduationCap,
+  CodeXml,
+  ArrowUpRight,
+  MessagesSquare,
+  LayoutGrid,
 } from "lucide-react";
 import {
   type Agent,
@@ -41,15 +46,21 @@ import {
   type Turn,
 } from "./forms";
 import { Overview, Runs, Details, Badge, AuditList } from "./views";
+import { AgentChat } from "./chat";
+import { Templates, agentDescription } from "./templates";
 import "./style.css";
 import { useStream } from "./live";
 import { Metrics } from "./metrics";
 import { Jarvis } from "./jarvis";
-import { Mic } from "lucide-react";
+import { Schedules } from "./schedules";
+import { Mic, CalendarClock } from "lucide-react";
 
 const pages = {
   Overview: LayoutDashboard,
+  Chat: MessagesSquare,
   Agents: Bot,
+  Templates: LayoutGrid,
+  Schedules: CalendarClock,
   Runs: PlayCircle,
   Jarvis: Mic,
   Approvals: ShieldCheck,
@@ -68,10 +79,20 @@ const logo = (
     AgentOS
   </div>
 );
+const localDashboard = location.origin === "http://127.0.0.1:5173";
 function App() {
+  const [checking, check] = useState(localDashboard);
   const [token, set] = useState("");
   const [error, fail] = useState("");
   const [busy, wait] = useState(false);
+  useEffect(() => {
+    if (!localDashboard) return;
+    client("dashboard", () => {})<{user_id:string}>("auth/me")
+      .then((me) => { if (me.user_id) set("dashboard"); })
+      .catch(() => {})
+      .finally(() => check(false));
+  }, []);
+  if (checking) return <main className="login">Checking saved sign-in...</main>;
   if (token)
     return (
       <Console
@@ -93,8 +114,11 @@ function App() {
           <Layers3 size={74} />
         </div>
         <div>
-          <h1>Operator console</h1>
-          <p>Manage agents, inspect runs and review tool requests.</p>
+          <h1>Agent workspace</h1>
+          <p>
+            Run your agents, review their answers and decide which tools they
+            can use.
+          </p>
         </div>
       </div>
       <form
@@ -105,7 +129,7 @@ function App() {
             const session = await client("", () => {})<{ token: string }>(
               "auth/login",
               "POST",
-              { password: f.get("password") },
+              { password: f.get("password"), ...(f.has("remember") ? {remember:true} : {}) },
             );
             set(session.token);
           } catch (e) {
@@ -127,14 +151,17 @@ function App() {
             autoComplete="current-password"
           />
         </label>
+        {localDashboard && <label style={{display:"flex", alignItems:"center",gap:8}}>
+          <input type="checkbox" style={{width:"auto"}} name="remember" defaultChecked />
+          Keep me signed in for 30 days
+        </label>}
         {error && <div role="alert">{error}</div>}
         <button className="primary" disabled={busy}>
           {busy ? "Signing in…" : "Sign in"}
           <ArrowRight size={17} />
         </button>
         <small>
-          <LockKeyhole size={14} /> Session stays in this tab until reload or
-          sign-out.
+          <LockKeyhole size={14} /> Sign out before sharing this browser.
         </small>
       </form>
     </main>
@@ -187,6 +214,7 @@ function Console({
     [token],
   );
   const [page, setPage] = useState("Overview");
+  const [chatAgent, selectAgent] = useState("");
   const [mobile, menu] = useState(false);
   const [modal, show] = useState<Modal>();
   const [tick, change] = useState(0);
@@ -355,7 +383,11 @@ function Console({
     );
   }
   const alert = error && <div role="alert">{error}</div>;
-  const newAgent = page === "Agents" || !agents.length;
+  const newAgent = page === "Agents" || page === "Templates" || !agents.length;
+  function openChat(agent: Agent) {
+    selectAgent(agent.id);
+    go("Chat");
+  }
   const thread = conversation.current;
   return (
     <div className="shell">
@@ -365,7 +397,7 @@ function Console({
           {Object.entries(pages).map(([name, Icon], i) => (
             <div key={name}>
               {i === 0 && <h4>Workspace</h4>}
-              {i === 5 && <h4>Management</h4>}
+              {name === "Tools" && <h4>Management</h4>}
               <button
                 className={page === name ? "selected" : ""}
                 onClick={() => go(name)}
@@ -391,7 +423,7 @@ function Console({
                 exit();
               } catch {
                 exit(
-                  "Signed out locally. Server logout could not be confirmed.",
+                  "Logout could not be confirmed. Reconnect and sign out again.",
                 );
               }
             }}
@@ -427,21 +459,36 @@ function Console({
         <article>
           <div className="row title">
             <h1>{page}</h1>
-            {d && page !== "Jarvis" && (
+            {page === "Agents" && (
               <button
-                className="primary"
-                onClick={() =>
-                  page === "API keys" ? issue() : newAgent ? agentForm() : run()
-                }
+                style={{ marginLeft: "auto" }}
+                onClick={() => go("Templates")}
               >
-                <Plus size={18} />
-                {page === "API keys"
-                  ? "New API key"
-                  : newAgent
-                    ? "New agent"
-                    : "New run"}
+                Templates
               </button>
             )}
+            {d &&
+              page !== "Jarvis" &&
+              page !== "Chat" &&
+              page !== "Schedules" && (
+                <button
+                  className="primary"
+                  onClick={() =>
+                    page === "API keys"
+                      ? issue()
+                      : newAgent
+                        ? agentForm()
+                        : run()
+                  }
+                >
+                  <Plus size={18} />
+                  {page === "API keys"
+                    ? "New API key"
+                    : newAgent
+                      ? "New agent"
+                      : "New run"}
+                </button>
+              )}
           </div>
           {offline && (
             <div role="alert">{offline} Displayed data may be stale.</div>
@@ -451,9 +498,78 @@ function Console({
             !offline && <p>Loading…</p>
           ) : (
             <>
+              {page === "Schedules" && (
+                <Schedules {...{ api, agents, open, go }} />
+              )}
               {page === "Jarvis" && <Jarvis api={api} enabled={d.desktop} />}
+              {page === "Templates" && (
+                <Templates
+                  agents={agents}
+                  busy={busy}
+                  chat={openChat}
+                  create={(body) =>
+                    save(async () => {
+                      const agent = await api<Agent>("agents", "POST", body);
+                      openChat(agent);
+                    })
+                  }
+                />
+              )}
+              {page === "Chat" &&
+                (agents.length ? (
+                  <AgentChat
+                    {...{ agents, api, token, open, go }}
+                    selected={chatAgent}
+                    select={selectAgent}
+                  />
+                ) : (
+                  <button className="primary" onClick={() => agentForm()}>
+                    Create your first agent
+                  </button>
+                ))}
               {page === "Overview" && (
                 <>
+                  <section className="launchpad">
+                    <div className="row">
+                      <h2>Quick start</h2>
+                      <button className="link" onClick={() => go("Agents")}>
+                        All agents <ArrowRight size={15} />
+                      </button>
+                    </div>
+                    <div className="launch-grid">
+                      {agents.slice(0, 3).map((a) => {
+                        const Icon = /interview|coach|tutor/i.test(a.name)
+                          ? GraduationCap
+                          : /code|developer/i.test(a.name)
+                            ? CodeXml
+                            : Bot;
+                        return (
+                          <button
+                            key={a.id}
+                            className="launch"
+                            onClick={() => run(a)}
+                            aria-label={"Run " + a.name}
+                          >
+                            <span className="tile">
+                              <Icon size={21} />
+                            </span>
+                            <span>
+                              <b>{a.name}</b>
+                              <small>{a.model_config.model} · Run task</small>
+                            </span>
+                            <ArrowUpRight size={17} />
+                          </button>
+                        );
+                      })}
+                      <button
+                        className="launch create"
+                        onClick={() => agentForm()}
+                      >
+                        <Plus size={18} />
+                        Create agent
+                      </button>
+                    </div>
+                  </section>
                   <Overview {...{ d, go }} />
                   <Runs
                     runs={d.runs.slice(0, 5)}
@@ -479,12 +595,24 @@ function Console({
                     <section className="panel" key={a.id}>
                       <div className="row">
                         <h2>{a.name}</h2>
-                        <small>{a.model_config.model}</small>
+                        <small>{a.profile ? (
+                          (a.profile.route === "auto" ? "Auto" : a.profile.route === "groq" ? "Groq preferred" : "Qwen") +
+                          " / T " + a.profile.temperature.toFixed(1)
+                        ) : a.model_config.model}</small>
                       </div>
-                      <p>{a.instructions}</p>
+                      <p>{agentDescription(a)}</p>
                       <div className="actions">
                         <button className="primary" onClick={() => run(a)}>
                           Run
+                        </button>
+                        <button
+                          onClick={() => {
+                            selectAgent(a.id);
+                            go("Chat");
+                          }}
+                        >
+                          <MessagesSquare size={16} />
+                          Chat
                         </button>
                         <button onClick={() => agentForm(a)}>Edit</button>
                         <button
@@ -655,7 +783,7 @@ function Console({
                       Default model for local tasks. The incident workflow uses
                       deterministic checks.
                     </p>
-                    <h2>Groq · optional fallback</h2>
+                    <h2>Groq · optional routing</h2>
                     <p>
                       Available only to opted-in workers for eligible text
                       tasks.
@@ -704,7 +832,7 @@ function Console({
                 <section className="panel">
                   <h2>Execution defaults</h2>
                   <p>
-                    Ollama · qwen3:4b · local by default. Hosted fallback
+                    Ollama · qwen3:4b · local by default. Hosted inference
                     requires per-run consent and an opted-in worker.
                   </p>
                   <p>

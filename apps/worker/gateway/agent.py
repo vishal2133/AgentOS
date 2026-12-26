@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, Field
 
+from .prompts import system_prompt
 from .contracts import Contract, Message, Request
 
 
@@ -21,7 +22,13 @@ class RunLimits(Contract):
     max_retries: int = Field(ge=0, le=3)
 
 
+class Profile(Contract):
+    route: Literal["auto", "local", "groq"]
+    temperature: float = Field(ge=0.1, le=0.5)
+
+
 class AgentDefinition(Contract):
+    profile: Profile | None = None
     id: UUID
     name: str = Field(min_length=1, max_length=80)
     instructions: str = Field(min_length=1, max_length=3000)
@@ -34,8 +41,10 @@ class AgentDefinition(Contract):
         """Prepare a tool-free first request. Run-wide accounting belongs to the runtime."""
         return Request(
             model=self.settings.model,
+            temperature=self.profile.temperature if self.profile else 0,
+            context_window=8192 if self.profile else 4096,
             messages=(
-                Message(role="system", content=self.instructions),
+                Message(role="system", content=system_prompt(self.instructions, self.profile)),
                 Message(role="user", content=prompt),
             ),
             timeout_seconds=min(60, self.limits.timeout_seconds),

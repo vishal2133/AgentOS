@@ -1,6 +1,7 @@
 """Bounded HTTP transport shared by the provider adapters."""
 
 import asyncio
+import json
 from time import perf_counter
 
 import httpx
@@ -25,7 +26,7 @@ def _check_status(status: int) -> None:
 
 
 async def post_chat(url: str, payload: dict, timeout: float, transport: httpx.AsyncBaseTransport | None,
-                    *, headers: dict[str, str] | None = None) -> tuple[bytes, float]:
+                    *, headers: dict[str, str] | None = None, stream=None) -> tuple[bytes, float]:
     start = perf_counter()
     try:
         async with asyncio.timeout(timeout):
@@ -38,10 +39,20 @@ async def post_chat(url: str, payload: dict, timeout: float, transport: httpx.As
                 ) as response:
                     _check_status(response.status_code)
                     data = bytearray()
+                    offset = 0
                     async for chunk in response.aiter_bytes():
                         if len(data) + len(chunk) > 1_048_576:
                             raise ProviderError(ErrorKind.INVALID_RESPONSE)
                         data.extend(chunk)
+                        if stream:
+                            while (end := data.find(b"\n", offset)) >= 0:
+                                stream.line(bytes(data[offset:end]).strip())
+                                offset = end + 1
+                    if stream:
+                        stream.line(bytes(data[offset:]).strip())
+                        data = json.dumps(stream.finish()).encode()
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+        raise ProviderError(ErrorKind.INVALID_RESPONSE) from None
     except (TimeoutError, httpx.TimeoutException):
         raise ProviderError(ErrorKind.TIMEOUT) from None
     except httpx.HTTPError:

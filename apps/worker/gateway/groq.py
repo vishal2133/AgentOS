@@ -1,4 +1,4 @@
-"""Opt-in, text-only Groq fallback. No model or endpoint discovery."""
+"""Opt-in, text-only Groq inference. No model or endpoint discovery."""
 
 import re
 from typing import Literal
@@ -7,9 +7,10 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from .chat_http import post_chat
+from .speech_stream import SpeechStream
 from .contracts import ErrorKind, ProviderError, Request, Response, Usage
 
-MODEL = "llama-3.1-8b-instant"
+MODEL = "openai/gpt-oss-20b"
 URL = "https://api.groq.com/openai/v1/chat/completions"
 
 
@@ -31,13 +32,14 @@ class _Usage(BaseModel):
 
 
 class _Reply(BaseModel):
-    model: Literal["llama-3.1-8b-instant"]
+    model: Literal[MODEL]
     choices: list[_Choice] = Field(min_length=1, max_length=1)
     usage: _Usage
 
 
 class GroqProvider:
-    def __init__(self, key: str, *, transport: httpx.AsyncBaseTransport | None = None):
+    def __init__(self, key: str, *, transport: httpx.AsyncBaseTransport | None = None, publish=None):
+        self.publish = publish
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,256}", key):
             raise ValueError("Missing or invalid GROQ_API_KEY")
         self._key = key
@@ -51,13 +53,16 @@ class GroqProvider:
         payload = {
             "model": MODEL,
             "messages": [{"role": m.role, "content": m.content} for m in request.messages],
-            "temperature": 0,
+            "temperature": request.temperature,
+            "reasoning_effort": "low",
+            "include_reasoning": False,
             "max_completion_tokens": request.max_output_tokens,
             "response_format": {"type": "json_object"},
-            "stream": False,
+            "stream": self.publish is not None,
         }
         raw, elapsed = await post_chat(URL, payload, request.timeout_seconds, self.transport,
-                                       headers={"Authorization": f"Bearer {self._key}"})
+                                       headers={"Authorization": f"Bearer {self._key}"},
+                                       stream=SpeechStream(MODEL, self.publish, hosted=True) if self.publish else None)
         try:
             reply = _Reply.model_validate_json(raw, strict=True)
             choice = reply.choices[0]

@@ -92,7 +92,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--watch", action="store_true", help="Poll continuously until interrupted")
     parser.add_argument("--groq-fallback", action="store_true",
-                        help="Allow explicitly opted-in text runs to retry once on Groq")
+                        help="Allow opted-in text chat routing and explicit Groq fallback")
     parser.add_argument("--port", type=int, default=18080)
     parser.add_argument("--concurrency", type=int, choices=range(1, 17), default=1)
     args = parser.parse_args()

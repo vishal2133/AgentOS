@@ -114,12 +114,16 @@ func (a *authAPI) setPolicy(w http.ResponseWriter, r *http.Request, p principal)
 		if _, err := q.LockPolicyOwner(ctx, db.LockPolicyOwnerParams{ID: id, UserID: p.owner}); err != nil {
 			return err
 		}
+		agent, err := q.GetAgent(ctx, db.GetAgentParams{UserID: p.owner, ID: id})
+		if err != nil {
+			return err
+		}
 		if err := q.ClearPolicy(ctx, id); err != nil {
 			return err
 		}
 		seen := map[string]bool{}
 		for i, name := range append(in.Allow.value, in.Gate.value...) {
-			if seen[name] || registry[name].version == 0 || (i < len(in.Allow.value) && registry[name].mandatory) {
+			if !profileAllows(agent.Name, name) || seen[name] || registry[name].version == 0 || (i < len(in.Allow.value) && registry[name].mandatory) {
 				return errToolDenied
 			}
 			seen[name] = true

@@ -23,6 +23,8 @@ def test_opted_retry_uses_bounded_json_request():
         assert request.headers["authorization"] == "Bearer fake"
         data = json.loads(request.content)
         assert data["model"] == MODEL and data["max_completion_tokens"] <= 768
+        assert data["model"] == "openai/gpt-oss-20b"
+        assert data["reasoning_effort"] == "low" and data["include_reasoning"] is False
         assert data["response_format"] == {"type": "json_object"}
         assert "tools" not in data and "fallback" not in data["messages"][1]["content"]
         assert [m["role"] for m in data["messages"]] == ["system", "user"]

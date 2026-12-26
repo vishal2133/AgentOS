@@ -51,6 +51,10 @@ func main() {
 	if nativeDesktop() != nil {
 		server.WriteTimeout = 65 * time.Second
 	}
+	os.Unsetenv("GROQ_API_KEY")
+	if os.Getenv("AGENTOS_WORKER_TOKEN") != "" {
+		go watchSchedules(context.Background(), pool)
+	}
 	go watchLeases(context.Background(), pool, os.Getenv("AGENTOS_WORKER_TOKEN") != "")
 	log.Printf("Starting AgentOS API at http://%s", server.Addr)
 	log.Fatal(server.ListenAndServe())

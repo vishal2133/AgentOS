@@ -25,9 +25,11 @@ class Job(Contract):
 
 
 class RunInput(Contract):
+    allowGroq: bool = False
+    chat: bool = False
     workflow: Literal["incident"] | None = None
     instance: str | None = None
-    fallback: Literal["groq"] | None = None
+    fallback: Literal["groq", "preferred"] | None = None
     task: str = Field(min_length=1)
     context: dict[str, JsonValue]
 
@@ -63,6 +65,7 @@ class Claim(Contract):
     agent: AgentDefinition
     steps: tuple[Step, ...] = Field(default=(), max_length=64)
     _save: Callable[[str, dict], Awaitable[None]] | None = PrivateAttr(default=None)
+    _draft: Callable[[str], Awaitable[None]] | None = PrivateAttr(default=None)
 
     async def save(self, kind: str, payload: dict) -> None:
         if self._save:
@@ -157,6 +160,11 @@ async def _one(client: httpx.AsyncClient, handler: Handler) -> bool:
         return reply.text
 
     claim._save = save
+    async def draft(text: str) -> None:
+        response = await client.post(f"{claim.job.id}/draft", json={**receipt, "draft": text}, timeout=2)
+        response.raise_for_status()
+    if claim.input.chat and not claim.input.context.get("scheduleID"):
+        claim._draft = draft
     claim._invoke = invoke
     elapsed = max(claim.job.spent_ms, claim.steps[-1].elapsed_ms if claim.steps else 0)
     try:

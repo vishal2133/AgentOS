@@ -5,7 +5,7 @@ import "testing"
 func TestRestrictedRoutes(t *testing.T) {
 	t.Setenv("AGENTOS_RESTRICTED", "1")
 	r := newRouter(nil, nil)
-	for _, route := range []string{"preview", "confirm", "plan"} {
+	for _, route := range []string{"preview", "confirm", "plan", "chat"} {
 		if runRequest(r, "POST", "/v1/desktop/"+route, "", "", "").Code != 404 {
 			t.Fatal("desktop exposed")
 		}

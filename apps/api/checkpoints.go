@@ -124,6 +124,9 @@ func (a *authAPI) checkpoint(w http.ResponseWriter, r *http.Request) {
 			switch provider {
 			case "ollama":
 			case "groq":
+				if claim.Fallback == "preferred" && claim.Budget == 0 && len(history) == 0 {
+					break
+				}
 				if claim.Fallback != "groq" || claim.Budget != 0 || len(history) != 2 || history[0].Kind != "model_started" || history[1].Kind != "retry" {
 					return errStepConflict
 				}

@@ -1,4 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
+import { automaticRouting } from "./routing";
 import { VoiceInput } from "./voice";
 import { type Agent, type Tool, type RequestAPI } from "./api";
 export function submit(fn: (data: FormData) => void) {
@@ -101,13 +102,18 @@ export function Policy({
   save: Save;
 }) {
   const [values, set] = useState(grants);
+  const labReader = agent.name.toLowerCase() === "devops incident investigator";
+  const allowed = (name: string) => !agent.profile || (labReader && [
+    "get_container_status", "get_application_logs", "get_resource_metrics",
+    "check_service_health", "check_dependency_health",
+  ].includes(name));
   return (
     <form
       onSubmit={submit(() =>
         save(async () => {
           const names = (mode: string) =>
             tools
-              .filter((t) => values[t.name] === mode && t.enabled)
+              .filter((t) => allowed(t.name) && values[t.name] === mode && t.enabled)
               .map((t) => t.name);
           await api("agents/" + agent.id + "/policies", "PUT", {
             allow: names("allow"),
@@ -122,11 +128,12 @@ export function Policy({
       </p>
       <button
         type="button"
+        disabled={!!agent.profile && !labReader}
         onClick={() =>
           set(
             Object.fromEntries(
               tools
-                .filter((t) => t.name !== "check_health")
+                .filter((t) => allowed(t.name) && t.name !== "check_health")
                 .map((t) => [
                   t.name,
                   t.name === "restart_test_container" ? "review" : "allow",
@@ -135,14 +142,14 @@ export function Policy({
           )
         }
       >
-        Use incident lab permissions
+        {labReader ? "Use read-only lab diagnostics" : "Use incident lab permissions"}
       </button>
       {tools.map((t) => (
         <label className="row" key={t.name}>
           {t.name}
           <select
-            disabled={!t.enabled}
-            value={t.enabled ? values[t.name] || "deny" : "deny"}
+            disabled={!t.enabled || !allowed(t.name)}
+            value={t.enabled && allowed(t.name) ? values[t.name] || "deny" : "deny"}
             onChange={(e) => set({ ...values, [t.name]: e.target.value })}
           >
             <option value="deny">Deny</option>
@@ -177,7 +184,7 @@ export function RunForm({
   turns?: Turn[];
 }) {
   const [agent, set] = useState(initial || agents[0]);
-  const [mode, choose] = useState("local");
+  const [mode, choose] = useState(!turns.length && automaticRouting(agent) ? "profile" : "local");
   const [listening, lock] = useState(false);
   const [memory, remember] = useState(turns);
   const task = useRef<HTMLTextAreaElement>(null);
@@ -196,7 +203,7 @@ export function RunForm({
                 : {}),
               ...(mode === "incident"
                 ? { workflow: "incident" }
-                : mode === "groq"
+                : mode === "profile" ? {allowGroq: true} : mode === "groq"
                   ? { fallback: "groq" }
                   : {}),
             };
@@ -223,9 +230,10 @@ export function RunForm({
           value={agent.id}
           disabled={listening}
           onChange={(e) => {
-            set(agents.find((a) => a.id === e.target.value)!);
+            const next = agents.find((a) => a.id === e.target.value)!;
+            set(next);
             remember([]);
-            choose("local");
+            choose(automaticRouting(next) ? "profile" : "local");
           }}
         >
           {agents.map((a) => (
@@ -245,11 +253,15 @@ export function RunForm({
             choose(e.target.value);
           }}
         >
+          {agent.profile && agent.profile.route !== "local" && (
+            <option value="profile">{agent.profile.route === "auto" ? "Auto-select Qwen or Groq" : "Prefer Groq"}</option>
+          )}
           <option value="local">Local · Qwen3 4B</option>
           <option
             value="incident"
             disabled={
               !lab ||
+              (!!agent.profile && agent.name.toLowerCase() !== "devops incident investigator") ||
               agent.limits.max_tool_calls < 8 ||
               agent.limits.max_iterations < 4
             }
@@ -268,6 +280,11 @@ export function RunForm({
           </option>
         </select>
       </label>
+      {mode === "profile" && (
+        <label>
+          Groq may receive this task and agent instructions. Tools and history are off.
+        </label>
+      )}
       {mode === "groq" && (
         <label>
           <input type="checkbox" required /> I authorize sending this task and

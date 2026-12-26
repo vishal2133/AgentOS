@@ -66,6 +66,7 @@ export function Overview({
     Math.ceil(Math.max(...week.map((x) => x.total)) / 4) * 4,
   );
   const ratio = d.total ? (100 * d.completed) / d.total : 0;
+  const failedShare = d.total ? (100 * d.failed) / d.total : 0;
   return (
     <>
       <div className="metrics">
@@ -135,7 +136,7 @@ export function Overview({
           <div
             className="ring"
             style={{
-              background: "conic-gradient(#7356e8 " + ratio + "%, #efedf9 0)",
+              background: `conic-gradient(#098574 ${ratio}%, #dc6570 0 ${ratio + failedShare}%, #e7eef1 0)`,
             }}
           >
             <div>
@@ -148,7 +149,12 @@ export function Overview({
             "In queue / retry": d.queued,
             Failed: d.failed,
           }).map(([k, n]) => (
-            <div className="row line" key={k}>
+            <div
+              className={
+                "row line" + (k === "Failed" && n ? " has-failures" : "")
+              }
+              key={k}
+            >
               {k}
               <b>{n}</b>
             </div>
@@ -184,7 +190,7 @@ export function Runs({
         </div>
       ) : (
         <div className="scroll">
-          <table>
+          <table className="run-list">
             <thead>
               <tr>
                 {["Agent", "Run ID", "Status", "Duration", "Submitted", ""].map(
@@ -235,6 +241,77 @@ export function AuditList({ events }: { events: Audit[] }) {
         </details>
       ))}
     </>
+  );
+}
+export const failureHelp: Record<string, string> = {
+  truncated:
+    "The model reached its output limit. Try one topic at a time or request a shorter answer.",
+  invalid_response:
+    "The model returned an unusable answer. Ask for a concise response in plain language.",
+  result_too_large:
+    "The answer exceeded the storage limit. Request a shorter response.",
+  token_budget:
+    "The run used its token budget. Reduce earlier context or increase the budget in Agents.",
+  timeout:
+    "The run timed out. Check that the model is running or increase the agent timeout.",
+};
+export function AnswerText({
+  text,
+  sources,
+}: {
+  text: string;
+  sources?: { link: string; title: string }[];
+}) {
+  const citations = (s: string) =>
+    sources
+      ? s.split(/(\[W[0-9]+\])/g).map((tag, i) => {
+          const item =
+            i % 2 ? sources[Number(tag.slice(2, -1)) - 1] : undefined;
+          return item?.link.startsWith("https://") ? (
+            <a
+              key={i}
+              href={item.link}
+              title={item.title}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {tag}
+            </a>
+          ) : (
+            tag
+          );
+        })
+      : s;
+  return (
+    <div className="answer-text">
+      {text.split(/(```[\s\S]*?```)/g).map((block, i) =>
+        block.startsWith("```") ? (
+          <pre key={i}>{block.slice(3, -3).replace(/^\w*\n/, "")}</pre>
+        ) : (
+          block.split("\n").map((line, j) => {
+            const Tag = /^#{1,4} /.test(line) ? "h3" : "div";
+            return (
+              <Tag key={i + "-" + j}>
+                {line
+                  .replace(/^#{1,4} /, "")
+                  .split(/(\*\*[^*]+\*\*|\x60[^`]+\x60|\*[^*]+\*)/g)
+                  .map((piece, k) =>
+                    k % 2 === 0 ? (
+                      citations(piece)
+                    ) : piece.startsWith("`") ? (
+                      <code key={k}>{piece.slice(1, -1)}</code>
+                    ) : piece.startsWith("**") ? (
+                      <b key={k}>{citations(piece.slice(2, -2))}</b>
+                    ) : (
+                      <em key={k}>{citations(piece.slice(1, -1))}</em>
+                    ),
+                  )}
+              </Tag>
+            );
+          })
+        ),
+      )}
+    </div>
   );
 }
 type Detail = {
@@ -296,7 +373,20 @@ export function Details({
           {data.status === "completed" && data.result.answer?.trim() && (
             <Playback key={id} answer={data.result.answer} />
           )}
-          <pre>{data.result.answer || json(data.result)}</pre>
+          {data.result.answer ? (
+            <AnswerText text={data.result.answer} />
+          ) : (
+            <>
+              <p role="alert">
+                {failureHelp[data.result.error || ""] ||
+                  "The run did not produce an answer. Review the execution events below."}
+              </p>
+              <details>
+                <summary>Failure details</summary>
+                <pre>{json(data.result)}</pre>
+              </details>
+            </>
+          )}
           {follow &&
             data.status === "completed" &&
             data.result.answer?.trim() && (
@@ -307,7 +397,12 @@ export function Details({
                 Follow up
               </button>
             )}
-          {data.result.answer && <pre>{json(data.result.usage)}</pre>}
+          {data.result.answer && (
+            <details>
+              <summary>Token usage and retries</summary>
+              <pre>{json(data.result.usage)}</pre>
+            </details>
+          )}
         </>
       )}
       <div className="row">

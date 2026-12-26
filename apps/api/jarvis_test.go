@@ -10,19 +10,19 @@ import (
 
 func TestDesktopGrammar(t *testing.T) {
 	for input, want := range map[string]desktopAction{
-		"Search channel @NASA for space walks":                      {"Chrome", "https://www.youtube.com/@NASA/search?query=space+walks"},
-		"Search for classical music on YouTube":                     {"Chrome", "https://www.youtube.com/results?search_query=classical+music"},
-		"https://youtu.be/abcdefghij1":                              {"Chrome", "https://www.youtube.com/watch?v=abcdefghij1"},
+		"Search channel @NASA for space walks":                      {"Brave", "https://www.youtube.com/@NASA/search?query=space+walks"},
+		"Search for classical music on YouTube":                     {"Brave", "https://www.youtube.com/results?search_query=classical+music"},
+		"https://youtu.be/abcdefghij1":                              {"Brave", "https://www.youtube.com/watch?v=abcdefghij1"},
 		"Hey Jarvis, open calculator.":                              {"Calculator", ""},
 		"open notepad":                                              {"Notepad", ""},
 		"Open Chrome":                                               {"Chrome", "chrome://newtab/"},
-		"Open YouTube":                                              {"Chrome", "https://www.youtube.com/"},
-		"Search Google for C++ & Go":                                {"Chrome", "https://www.google.com/search?q=C%2B%2B+%26+Go"},
-		"open youtube and search for jazz #1":                       {"Chrome", "https://www.youtube.com/results?search_query=jazz+%231"},
-		"Open YouTube channel @NASA":                                {"Chrome", "https://www.youtube.com/@NASA/videos"},
-		"Play https://youtu.be/abcdefghij1?si=x":                    {"Chrome", "https://www.youtube.com/watch?v=abcdefghij1"},
-		"Play https://www.youtube.com/watch?v=abcdefghij1&list=bad": {"Chrome", "https://www.youtube.com/watch?v=abcdefghij1"},
-		"Play https://youtube.com/shorts/abcdefghij1":               {"Chrome", "https://www.youtube.com/watch?v=abcdefghij1"},
+		"Open YouTube":                                              {"Brave", "https://www.youtube.com/"},
+		"Search Google for C++ & Go":                                {"Brave", "https://www.google.com/search?q=C%2B%2B+%26+Go"},
+		"open youtube and search for jazz #1":                       {"Brave", "https://www.youtube.com/results?search_query=jazz+%231"},
+		"Open YouTube channel @NASA":                                {"Brave", "https://www.youtube.com/@NASA/videos"},
+		"Play https://youtu.be/abcdefghij1?si=x":                    {"Brave", "https://www.youtube.com/watch?v=abcdefghij1"},
+		"Play https://www.youtube.com/watch?v=abcdefghij1&list=bad": {"Brave", "https://www.youtube.com/watch?v=abcdefghij1"},
+		"Play https://youtube.com/shorts/abcdefghij1":               {"Brave", "https://www.youtube.com/watch?v=abcdefghij1"},
 	} {
 		if got, ok := parseDesktop(input); !ok || got != want {
 			t.Errorf("%q got %#v", input, got)

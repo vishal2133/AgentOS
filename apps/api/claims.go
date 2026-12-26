@@ -43,6 +43,7 @@ func withWorkers(public http.Handler, store database, token string) http.Handler
 		r.Post("/claim", api.claim)
 		r.Post("/providers", reportProviders)
 		r.Post("/{id}/heartbeat", api.heartbeat)
+		r.Post("/{id}/draft", api.draftChat)
 		r.Post("/{id}/tools", api.invokeTool)
 		r.Post("/{id}/finish", api.finish)
 		r.Post("/{id}/steps", api.checkpoint)
@@ -75,6 +76,9 @@ func (a *authAPI) claim(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		run, err = q.StartRun(ctx, job.RunID)
+		if err == nil {
+			run.Input, err = hydrateDocuments(ctx, tx, job.RunID, run.Input)
+		}
 		if err == nil {
 			tools, err = q.OfferedTools(ctx, job.RunID)
 		}

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -27,6 +28,23 @@ var channelHandle = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_.-]{1,29}$")
 var videoID = regexp.MustCompile("^[A-Za-z0-9_-]{11}$")
 var channelSearch = regexp.MustCompile("(?i)^search (?:youtube )?channel @?([a-z0-9_][a-z0-9_.-]{1,29}) for (.+)$")
 var siteSearch = regexp.MustCompile("(?i)^search (?:for )?(.+) on (google|youtube)$")
+var browserSuffix = regexp.MustCompile(`(?i)\s+(?:in|from|on|with|using|via)\s+(?:google )?(chrome|brave)(?: browser)?$`)
+var browserPrefix = regexp.MustCompile(`(?i)^(?:use|using|in|from|on|open|launch) (?:google )?(chrome|brave)(?: browser)?(?:,? (?:and |to )?)`)
+
+func browserChoice(s string) (string, string) {
+	s = strings.TrimSpace(strings.TrimRight(s, ".!"))
+	if m := browserSuffix.FindStringSubmatch(s); m != nil {
+		return strings.ToLower(m[1]), s[:len(s)-len(m[0])]
+	}
+	if m := browserPrefix.FindStringSubmatch(s); m != nil {
+		return strings.ToLower(m[1]), s[len(m[0]):]
+	}
+	switch strings.ToLower(s) {
+	case "open chrome", "open google chrome", "launch chrome", "open chrome browser":
+		return "chrome", "open browser"
+	}
+	return "brave", s
+}
 
 func watchID(s string) string {
 	u, err := url.Parse(s)
@@ -63,18 +81,36 @@ func parseDesktop(raw string) (desktopAction, bool) {
 			lower = strings.ToLower(s)
 		}
 	}
-	web := func(dest string) (desktopAction, bool) { return desktopAction{"Chrome", dest}, true }
+	browser, s := browserChoice(s)
+	lower = strings.ToLower(s)
+	web := func(dest string) (desktopAction, bool) {
+		if browser == "chrome" {
+			return desktopAction{"Chrome", dest}, true
+		}
+		return desktopAction{"Brave", dest}, true
+	}
 	switch lower {
+	case "open vs code", "open vscode", "open visual studio code":
+		return desktopAction{App: "VS Code"}, true
+	case "open agentos", "open agent os", "open agentos dashboard", "open agent os dashboard", "open the agentos dashboard", "open the agent os dashboard":
+		return web("http://127.0.0.1:5173/")
+	case "open agentos in vs code", "open agent os in vs code", "open agentos in vscode", "open agent os in vscode", "open my project":
+		return desktopAction{App: "AgentOS in VS Code"}, true
+	case "open downloads", "open my downloads", "open downloads folder", "open my downloads folder":
+		return desktopAction{App: "Downloads"}, true
 	case "open calculator", "launch calculator":
 		return desktopAction{App: "Calculator"}, true
 	case "open notepad", "launch notepad":
 		return desktopAction{App: "Notepad"}, true
-	case "open chrome", "open google chrome", "launch chrome", "open browser":
-		return web("chrome://newtab/")
+	case "open browser", "open brave", "open brave browser", "launch brave":
+		return web(browser + "://newtab/")
 	case "open google":
 		return web("https://www.google.com/")
-	case "open youtube", "open you tube":
+	case "open youtube", "open you tube", "youtube":
 		return web("https://www.youtube.com/")
+	}
+	if destination := dailyDestination(s); destination != "" {
+		return web(destination)
 	}
 	for _, prefix := range []string{"open youtube channel ", "open channel "} {
 		if strings.HasPrefix(lower, prefix) {
@@ -119,18 +155,54 @@ func parseDesktop(raw string) (desktopAction, bool) {
 	return none, false
 }
 
+const bravePath = `C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe`
+const chromePath = `C:\Program Files\Google\Chrome\Application\chrome.exe`
+
 func launchDesktop(action desktopAction) error {
 	var cmd *exec.Cmd
 	switch action.App {
+	case "VS Code", "AgentOS in VS Code":
+		exe := filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "Microsoft VS Code", "Code.exe")
+		if !filepath.IsAbs(exe) {
+			return os.ErrInvalid
+		}
+		if _, err := os.Stat(exe); err != nil {
+			exe = `C:\Program Files\Microsoft VS Code\Code.exe`
+		}
+		args := []string{}
+		if action.App == "AgentOS in VS Code" {
+			root, err := filepath.Abs("../..")
+			if err != nil {
+				return err
+			}
+			if _, err = os.Stat(filepath.Join(root, "apps", "api", "go.mod")); err != nil {
+				return err
+			}
+			args = append(args, root)
+		}
+		cmd = exec.Command(exe, args...)
+	case "Downloads":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		folder := filepath.Join(home, "Downloads")
+		if _, err = os.Stat(folder); err != nil {
+			return err
+		}
+		cmd = exec.Command(`C:\Windows\explorer.exe`, folder)
 	case "Calculator":
 		cmd = exec.Command(`C:\Windows\System32\calc.exe`)
 	case "Notepad":
 		cmd = exec.Command(`C:\Windows\System32\notepad.exe`)
 	case "Chrome":
-		cmd = exec.Command(`C:\Program Files\Google\Chrome\Application\chrome.exe`, action.URL)
+		cmd = exec.Command(chromePath, action.URL)
+	case "Brave":
+		cmd = exec.Command(bravePath, action.URL)
 	default:
 		return os.ErrInvalid
 	}
+	cmd.Env = desktopEnvironment()
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -138,6 +210,7 @@ func launchDesktop(action desktopAction) error {
 }
 
 type desktopGate struct {
+	groqKey       string
 	mu            sync.Mutex
 	session       []byte
 	ticket        string
@@ -148,6 +221,8 @@ type desktopGate struct {
 	propose       func(context.Context, string) ([]string, error)
 	expires, last time.Time
 	launch        func(desktopAction) error
+	resolve       func(context.Context, desktopStep) (string, error)
+	media         func(context.Context, string) (string, error)
 }
 
 func nativeDesktop() *desktopGate {
@@ -158,7 +233,7 @@ func nativeDesktop() *desktopGate {
 	if err != nil {
 		return nil
 	}
-	return &desktopGate{launch: launchDesktop, home: home, propose: localProposal}
+	return &desktopGate{launch: launchDesktop, resolve: resolveVideo, media: controlMedia, home: home, propose: localProposal, groqKey: os.Getenv("GROQ_API_KEY")}
 }
 
 func (g *desktopGate) reserve(session []byte, steps []desktopStep) string {
@@ -195,8 +270,21 @@ func (a *authAPI) desktopPreview(w http.ResponseWriter, r *http.Request, p princ
 	if !decode(w, r, &in) {
 		return
 	}
+	if intent, message, matched := parseEvent(in.Command, time.Now()); in.Plan && matched {
+		var step desktopStep
+		if message == "" {
+			step, message = prepareEvent(r.Context(), intent)
+		}
+		if message != "" {
+			respond(w, 200, map[string]string{"answer": message})
+			return
+		}
+		steps := []desktopStep{step}
+		respond(w, 200, map[string]any{"steps": steps, "ticket": a.desktop.reserve(p.sessionHash, steps)})
+		return
+	}
 	steps, ok := parsePlan(in.Command)
-	if !ok || (!in.Plan && (len(steps) != 1 || steps[0].Operation != "")) {
+	if !ok || (!in.Plan && (len(steps) != 1 || steps[0].Operation != "" || steps[0].Pick != 0)) {
 		reject(w, 400)
 		return
 	}
@@ -227,13 +315,13 @@ func (a *authAPI) desktopConfirm(w http.ResponseWriter, r *http.Request, p princ
 	id := secret("plan_")
 	audit := func(ctx context.Context, kind string, index int) error {
 		step := steps[index]
-		return auditSecurity(ctx, a.q, p, kind, map[string]any{"app": step.App, "operation": step.Operation, "id": id, "step": index + 1, "total": len(steps)})
+		return auditSecurity(ctx, a.q, p, kind, map[string]any{"app": step.App, "operation": step.Operation, "control": step.Control, "id": id, "step": index + 1, "total": len(steps)})
 	}
-	reports := a.desktop.execute(r.Context(), steps, audit)
+	reports := a.desktop.executePlan(r.Context(), steps, audit, func(ctx context.Context, s desktopStep) (string, error) { return a.personalTask(ctx, p, s) })
 	statusText := "completed"
 	if reports[len(reports)-1].Status != "completed" {
 		statusText = "stopped"
-		if len(steps) == 1 && steps[0].Operation == "" {
+		if len(steps) == 1 && steps[0].Operation == "" && steps[0].Pick == 0 {
 			if reports[0].Status == "failed" {
 				reject(w, 502)
 			} else {
@@ -248,6 +336,9 @@ func (a *authAPI) desktopConfirm(w http.ResponseWriter, r *http.Request, p princ
 }
 
 func (g *desktopGate) execute(ctx context.Context, steps []desktopStep, audit func(context.Context, string, int) error) []stepReport {
+	return g.executePlan(ctx, steps, audit, nil)
+}
+func (g *desktopGate) executePlan(ctx context.Context, steps []desktopStep, audit func(context.Context, string, int) error, task func(context.Context, desktopStep) (string, error)) []stepReport {
 	reports := make([]stepReport, 0, len(steps))
 	for i, step := range steps {
 		if ctx.Err() != nil || audit(ctx, "desktop.approved", i) != nil || ctx.Err() != nil {
@@ -257,9 +348,42 @@ func (g *desktopGate) execute(ctx context.Context, steps []desktopStep, audit fu
 		kind := "desktop.completed"
 		report := stepReport{Status: "completed"}
 		if step.Operation == "" {
-			err = g.launch(step.desktopAction)
+			if step.Pick > 0 {
+				id, lookupErr := g.resolve(ctx, step)
+				if lookupErr != nil || !videoID.MatchString(id) || ctx.Err() != nil {
+					err = videoUnavailable
+				} else {
+					step.URL = "https://www.youtube.com/watch?v=" + id
+				}
+			}
+			if err == nil {
+				err = g.launch(step.desktopAction)
+			}
 			kind = "desktop.started"
 			report.Output = "Launch request sent to " + step.App + ". Check the window to verify the result."
+			if step.Pick > 0 {
+				report.Output += " " + step.URL
+			}
+		} else if step.Operation == "calendar" && step.edit != nil && len(steps) == 1 {
+			timed, stop := context.WithTimeout(ctx, 12*time.Second)
+			err = step.edit.Apply(timed)
+			stop()
+			report.Output = map[string]string{"create": "Event created on Google Calendar.", "move": "Event rescheduled on Google Calendar.", "cancel": "Event cancelled on Google Calendar."}[step.Control]
+		} else if step.Operation == "music" {
+			report.Output, err = g.playMusic(ctx, step)
+		} else if step.Operation == "task" && task != nil {
+			report.Output, err = task(ctx, step)
+		} else if step.Operation == "calculate" {
+			if step.App == "Calculator" {
+				err = g.launch(step.desktopAction)
+			}
+			report.Output = step.Text
+		} else if step.Operation == "media" || step.Operation == "system" {
+			if g.media == nil {
+				err = mediaUnavailable
+			} else {
+				report.Output, err = g.media(ctx, step.Control)
+			}
 		} else {
 			report.Output, err = fileStep(g.home, step)
 		}

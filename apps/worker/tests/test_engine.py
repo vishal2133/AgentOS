@@ -138,3 +138,94 @@ def test_deadline_and_cancellation():
             await task
 
     asyncio.run(cancel())
+
+@pytest.mark.parametrize("bad,reason", [
+    (reply(finish_reason="length"), "truncated"),
+    (reply(content="not json"), "invalid_response"),
+    (reply(content=json.dumps({"action":"final","answer":"x"*1700 + "\u20ac"*600})), "result_too_large"),
+])
+def test_repair_charges_usage_and_resumes_locally(bad, reason):
+    original = claim()
+    steps = []
+
+    async def save(kind, payload):
+        steps.append(dict(sequence=len(steps)+1, kind=kind, payload=payload,
+                          elapsed_ms=10, created_at="2026-12-01T00:00:00Z"))
+        if kind == "retry":
+            raise asyncio.CancelledError
+
+    original._save = save
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(Engine(MockProvider(bad))(original))
+    assert steps[-1]["payload"]["reason"] == reason
+    resumed = Claim.model_validate_json(json.dumps({**original.model_dump(mode="json", by_alias=True), "steps": steps}))
+    provider = MockProvider(reply())
+    result = asyncio.run(Engine(provider)(resumed))
+    assert "Start fresh" in provider.requests[0].messages[0].content
+    assert result["usage"]["retries"] == 1
+    assert result["usage"]["output_tokens"] == 40
+    assert result["answer"] == "payments"
+    failure(MockProvider(bad, bad), reason, max_retries=2)
+
+
+def test_collaboration_isolation_synthesis_and_resume():
+    from gateway.workers import Step
+    c = claim()
+    team = [{"name": name, "instructions": name, "budget":8192, "timeout":60,
+             "sources":[{"name":"notes.md","location":"line 1","text":name+" private"}]}
+            for name in ("Design","QA")]
+    c = c.model_copy(update={"input": c.input.model_copy(update={"chat": True, "context":{"team":team}})})
+    saved = []
+    async def save(kind, payload):
+        saved.append(Step(sequence=len(saved)+1, kind=kind, payload=payload, elapsed_ms=1, created_at=c.agent.created_at))
+    c._save = save
+    provider = MockProvider(reply(), reply(), reply())
+    result = asyncio.run(Engine(provider)(c))
+    assert result["usage"]["iterations"] == 3
+    assert "Design private" in provider.requests[0].messages[-1].content
+    assert "Design private" not in provider.requests[1].messages[-1].content
+    final = provider.requests[-1].messages[-1].content
+    assert "Design" in final and "QA" in final and "private" not in final
+    resumed = MockProvider(reply())
+    asyncio.run(Engine(resumed)(c.model_copy(update={"steps":tuple(saved[:4])})))
+    assert resumed.requests[0].messages == provider.requests[-1].messages
+
+
+def test_workflow_handoffs_and_recovery():
+    from gateway.workers import Step
+    c = claim()
+    team = [{"name":name,"instructions":name,"timeout":45,"budget":8192}
+            for name in ("Author","Reviewer")]
+    c = c.model_copy(update={"input":c.input.model_copy(update={
+        "chat":True, "context":{"team":team,"workflowID":"fixture"}})})
+    saved = []
+    async def save(kind, payload):
+        saved.append(Step(sequence=len(saved)+1,kind=kind,payload=payload,
+                          elapsed_ms=1,created_at=c.agent.created_at))
+    c._save = save
+    def stage(text):
+        return reply(content=json.dumps({"action":"final","answer":text}))
+    provider = MockProvider(stage("initial draft"),stage("proposed correction"),stage("finished"))
+    result = asyncio.run(Engine(provider)(c))
+    assert result["answer"] == "finished"
+    assert json.loads(provider.requests[1].messages[-1].content)["draft"] == "initial draft"
+    final = provider.requests[-1].messages[-1].content
+    assert "initial draft" in final and "proposed correction" in final
+    assert all(not request.tools for request in provider.requests)
+    resumed = MockProvider(stage("finished"))
+    assert asyncio.run(Engine(resumed)(c.model_copy(update={"steps":tuple(saved[:4])}))) == result
+    assert resumed.requests[0].messages == provider.requests[-1].messages
+
+
+def test_research_only_uses_selected_evidence():
+    c = claim(max_tool_calls=2)
+    context = {"web":[{"title":"Sample","publisher":"Press","kind":"Title only","text":""}],
+               "history":[{"question":"secret","answer":"private"}]}
+    c = c.model_copy(update={"input":c.input.model_copy(update={"chat":True,"context":context})})
+    provider = MockProvider(reply(content=json.dumps({"action":"final","answer":"Example [W1] [W44]"})))
+    result = asyncio.run(Engine(provider)(c))
+    assert result["answer"] == "Example [W1] [?]"
+    request = provider.requests[0]
+    assert not request.tools and len(request.messages)==2
+    assert "[W1] Press" in request.messages[-1].content
+    assert "secret" not in str(request.messages)

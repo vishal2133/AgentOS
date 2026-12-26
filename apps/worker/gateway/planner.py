@@ -20,7 +20,8 @@ One exact command string per step, in order, at most 5, at most 240 characters e
 Use ONLY these forms (replace placeholders with user supplied values):
 Open Calculator
 Open Notepad
-Open Chrome
+Open Brave
+Open Chrome (only when explicitly requested)
 Open Google
 Open YouTube
 Search Google for TOPIC
@@ -28,6 +29,10 @@ Search YouTube for TOPIC
 Open YouTube channel @HANDLE
 Search channel @HANDLE for TOPIC
 Play HTTPS_YOUTUBE_LINK
+Play TOPIC on YouTube
+Play the second video for TOPIC on YouTube
+Play the latest video from @HANDLE
+For a user's explicit Chrome request, append "in Chrome" to the web command. Default to Brave.
 List files
 List files in FOLDER
 Create folder FOLDER

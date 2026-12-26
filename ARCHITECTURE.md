@@ -1,8 +1,16 @@
 # Architecture
 
+Native Jarvis uses a Windows offline English grammar during optional speech interruption. Only skip and pause events reach the companion. The Go API owns authenticated memory reads and writes to PostgreSQL, scoped by operator. Saved exchanges only enter local inference. The desktop planning lock serializes writes and deletion.
+
 ## Local planning and background speech
 
-The Windows companion uses the built-in System.Speech engine so recognition works while other applications have focus. It is a separate interactive client of the native Go API and signs in through the normal operator session. Wake listening, dictation and review are separate states. The companion never launches tools itself.
+Go validates desktop media commands and audits the confirmed ticket before invoking a fixed Windows PowerShell helper. Windows Media Control targets the current player. Core Audio controls the default output. The helper receives only a validated action and optional integer level, never a transcript. It uses built-in Windows APIs to avoid browser debugging access, arbitrary key injection and extra runtime dependencies.
+
+Conversation mode keeps Whisper loaded across up to ten turns. Its audio stream closes before the draft event. The Windows client sends only confident text and up to three earlier exchanges to the authenticated chat route. A fixed Python entry point calls local Ollama with no tools and a 192-token response budget. After Windows speech playback completes and a 450 ms buffer elapses, the client signals the speech process to capture a 15-second follow-up. No signal means no microphone reopening. Stop, desktop lock and listener teardown invalidate pending replies. Conversation context is transient and has no path to desktop confirmation.
+
+The Windows tray client starts an isolated Python process per listening session. Its only outputs to the form are status events and a draft. Faster-Whisper Small uses CPU INT8 inference with six threads so it does not require CUDA libraries or share the GPU with Qwen. WebRTC VAD gates 16 kHz mono speech with a rolling noise estimate, 360 ms pre-roll and gain adjustment. A bounded queue preserves speech during wake inference. Overflow stops capture instead of using a damaged recording.
+
+A wake requires an initial English Hey Jarvis phrase and sufficient recognition confidence. Wake decoding uses no keyword prompt. Separate command decoding uses a longer pause window and app vocabulary hints. Low-confidence drafts are flagged or rejected. One-shot process teardown, stdin EOF, time limits and the Windows lock handler bound capture. Audio remains in RAM. The signed-in companion still uses the Go API for review and execution.
 
 For AI previews Go starts a single fixed Python entry point in the worker virtual environment, with the prompt on stdin and a minimal environment. This keeps provider integration in Python without giving it the operator session or API database credentials. There is one in-flight planning slot, a 50-second model limit, a 55-second process deadline and a 512-token output limit. The command array is untrusted. Go rejects an invalid sequence in full and issues the same short-lived confirmation ticket as for manual commands. No automatic fallback, retry or queued execution is used. Preview data stays transient until a separately confirmed action is audited.
 
@@ -63,7 +71,7 @@ The lab runs two Go processes in separate containers. The dependency simulates a
 
 ## Day 18 provider fallback
 
-Ollama Qwen3 4B remains primary. Optional Groq fallback uses a fixed [chat endpoint](https://console.groq.com/docs/api-reference) and [llama-3.1-8b-instant](https://console.groq.com/docs/model/llama-3.1-8b-instant). Both adapters share bounded HTTP transport with proxies and redirects disabled. The secondary adapter accepts only one system message and one user message, requests JSON, rejects tool calls and validates model identity and usage. The engine accepts a final decision only from this attempt.
+Ollama Qwen3 4B remains primary. Optional Groq fallback uses a fixed [chat endpoint](https://console.groq.com/docs/api-reference) and [openai/gpt-oss-20b](https://console.groq.com/docs/model/openai/gpt-oss-20b). Both adapters share bounded HTTP transport with proxies and redirects disabled. The secondary adapter accepts only one system message and one user message, requests JSON, rejects tool calls and validates model identity and usage. The engine accepts a final decision only from this attempt.
 
 Go stores operator consent in the immutable input, so a changed fallback conflicts on the same idempotency key. Provider selection stays outside prompt data. The worker checks the run consent and local configuration. Go checks consent, the absence of a tool budget and the initial retry checkpoint before committing a hosted start. A worker must receive that acknowledgement before contacting Groq. A crash after that checkpoint keeps the reservation charged and prevents replay of the hosted attempt. The worker process remains a trusted boundary for outbound traffic.
 
@@ -182,3 +190,5 @@ The adapter checks tool names and the shape of argument objects. Proposals remai
 - PostgreSQL is the initial durable queue; do not add Redis without a demonstrated requirement.
 - Tools are predefined and schema-validated; arbitrary command execution is out of scope.
 - Agents have explicit iteration, time, cost, and tool-use limits.
+
+Jarvis chat routing runs in Python with per-request cloud consent. Go binds browser choice to the original command and validates the video ID returned by the isolated Playwright helper before opening a watch URL.

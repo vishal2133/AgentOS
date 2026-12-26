@@ -13,13 +13,17 @@ import (
 )
 
 func agentView(row db.Agent) map[string]any {
-	return map[string]any{
+	view := map[string]any{
 		"id": row.ID, "name": row.Name, "instructions": row.Instructions,
 		"model_config": map[string]string{"provider": row.Provider, "model": row.Model},
 		"limits": map[string]int32{"max_iterations": row.MaxIterations, "max_tool_calls": row.MaxToolCalls,
 			"timeout_seconds": row.TimeoutSeconds, "token_budget": row.TokenBudget, "max_retries": row.MaxRetries},
 		"created_at": row.CreatedAt, "updated_at": row.UpdatedAt,
 	}
+	if profile := profileFor(row.Name); profile.Route != "" {
+		view["profile"] = profile
+	}
+	return view
 }
 
 func agentID(w http.ResponseWriter, r *http.Request) (pgtype.UUID, bool) {

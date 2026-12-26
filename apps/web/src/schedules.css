@@ -1,0 +1,88 @@
+.schedules {
+  display: grid;
+  grid-template-columns: minmax(300px, 0.8fr) minmax(0, 1.35fr);
+  align-items: start;
+  gap: 24px;
+}
+.schedules h2 {
+  font-size: 19px;
+  margin: 0 0 14px;
+}
+.schedules h3 {
+  margin: 12px 0 4px;
+  font-size: 18px;
+}
+.schedules p,
+.schedule-report {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--mute);
+  margin: 9px 0;
+}
+.schedules article {
+  margin-top: 14px;
+  overflow-wrap: anywhere;
+}
+.schedules .panel,
+.schedule-time label {
+  min-width: 0;
+}
+.schedule-kinds,
+.schedule-time {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+.schedule-kinds button {
+  font-size: 13px;
+  padding: 12px 6px;
+  flex-direction: column;
+  white-space: normal;
+}
+.schedule-kinds button[aria-pressed="true"] {
+  color: #09685d;
+  background: #e8f7f3;
+  border-color: #65b3a8;
+}
+.schedule-heading,
+.schedule-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.schedule-heading {
+  justify-content: space-between;
+}
+.schedule-heading h2 {
+  margin: 0;
+}
+.schedule-heading span {
+  color: var(--accent);
+  font-size: 13px;
+}
+.schedule-actions button,
+.schedule-report button {
+  font-size: 13px;
+  padding: 7px 12px;
+  margin: 6px 4px 6px 0;
+}
+.schedule-report {
+  padding: 12px 0 0;
+  border-top: 1px solid var(--border);
+}
+.schedule-report summary {
+  cursor: pointer;
+}
+.schedule-report .answer-text {
+  color: #253948;
+}
+.schedules [role="alert"] {
+  color: #aa3232;
+}
+@media (max-width: 970px) {
+  .schedules {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+}

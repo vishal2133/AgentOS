@@ -1,6 +1,7 @@
 package main
 
 import (
+	"agentos.local/api/internal/connected"
 	"errors"
 	"io"
 	"os"
@@ -15,7 +16,15 @@ const workspaceName = "JarvisWorkspace"
 const maxNote = 16 * 1024
 
 type desktopStep struct {
+	edit       *connected.CalendarEdit
+	Recurrence string `json:"recurrence,omitempty"`
+	Minutes    int    `json:"minutes,omitempty"`
+	Due        string `json:"due,omitempty"`
 	desktopAction
+	Control   string `json:"control,omitempty"`
+	Channel   string `json:"channel,omitempty"`
+	Topic     string `json:"topic,omitempty"`
+	Pick      int    `json:"pick,omitempty"`
 	Operation string `json:"operation,omitempty"`
 	Path      string `json:"path,omitempty"`
 	To        string `json:"to,omitempty"`
@@ -65,6 +74,7 @@ func parseStep(s string) (desktopStep, bool) {
 		return step, false
 	}
 	s = greeting.ReplaceAllString(s, "")
+	s = animeRequest.ReplaceAllString(s, "Open anime$1")
 	s = spokenCreate.ReplaceAllString(s, "create $1 ")
 	if !contentSep.MatchString(s) {
 		s = strings.TrimSuffix(s, ".")
@@ -72,8 +82,26 @@ func parseStep(s string) (desktopStep, bool) {
 	if strings.EqualFold(s, "list files") {
 		return desktopStep{Operation: "list"}, true
 	}
+	if step, ok := taskStep(s); ok {
+		return step, true
+	}
 	m := fileCommand.FindStringSubmatch(s)
 	if m == nil {
+		if step, ok := musicStep(s); ok {
+			return step, true
+		}
+		if step, ok := systemStep(s); ok {
+			return step, true
+		}
+		if step, ok := calculationStep(s); ok {
+			return step, true
+		}
+		if step, ok := mediaStep(s); ok {
+			return step, true
+		}
+		if step, ok := videoStep(s); ok {
+			return step, true
+		}
 		app, ok := parseDesktop(s)
 		return desktopStep{desktopAction: app}, ok
 	}
@@ -111,6 +139,17 @@ func parseStep(s string) (desktopStep, bool) {
 
 func parsePlan(command string) ([]desktopStep, bool) {
 	parts := separator.Split(strings.TrimSpace(command), 6)
+	if len(parts) == 2 && strings.EqualFold(parts[0], "open youtube") && strings.HasPrefix(strings.ToLower(parts[1]), "play ") {
+		if step, ok := parseStep(parts[0] + " and " + parts[1]); ok && step.Pick > 0 {
+			return []desktopStep{step}, true
+		}
+	}
+	if len(parts) == 2 && strings.Contains(strings.ToLower(parts[0]), "youtube") {
+		combined := parts[0] + " and " + parts[1]
+		if _, phrase := browserChoice(combined); searchAndPlay.MatchString(phrase) || firstSearch.MatchString(phrase) {
+			parts = []string{combined}
+		}
+	}
 	if len(parts) > 5 {
 		return nil, false
 	}
@@ -256,6 +295,18 @@ func fileStep(home string, step desktopStep) (string, error) {
 
 func failureReason(err error) string {
 	switch {
+	case errors.Is(err, connected.ErrChanged):
+		return "The event changed or the time passed. Please check Calendar and ask again."
+	case errors.Is(err, connected.ErrConnect):
+		return "Calendar could not confirm the change. Check Google Calendar before retrying."
+	case errors.Is(err, playlistUnavailable):
+		return "Couldn't find a unique playlist. Connect YouTube or save a playlist nickname with connect.ps1."
+	case errors.Is(err, systemUnavailable):
+		return "Windows could not apply this action. Brightness requires a supported built-in display."
+	case errors.Is(err, mediaUnavailable):
+		return "Windows could not apply this control. Check the active media player and default audio output. Some videos do not support skipping or seeking."
+	case errors.Is(err, videoUnavailable):
+		return "Could not verify that video. Try Search YouTube for the topic instead, or paste a watch link."
 	case errors.Is(err, os.ErrExist):
 		return "Destination already exists. Nothing was overwritten."
 	case errors.Is(err, os.ErrNotExist):

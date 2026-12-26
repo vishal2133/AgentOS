@@ -28,6 +28,8 @@ func TestCheckpointLimits(t *testing.T) {
 		{"model_started", nil, data(1, 0, -1, 1, 0), "invalid_usage"},
 		{"model_started", nil, []byte(`{"usage":{}}`), "invalid_usage"},
 		{"retry", []db.ReadStepsRow{started}, data(1, 1, 0, 50, 0), ""},
+		{"retry", []db.ReadStepsRow{started}, []byte(`{"reason":"truncated","usage":{"iterations":1,"retries":1,"input_tokens":10,"output_tokens":40,"reserved_unknown_tokens":0,"tool_calls":0}}`), ""},
+		{"retry", []db.ReadStepsRow{started}, []byte(`{"reason":"invalid_response","usage":{"iterations":1,"retries":1,"input_tokens":10,"output_tokens":40,"reserved_unknown_tokens":50,"tool_calls":0}}`), "retry_limit"},
 		{"retry", []db.ReadStepsRow{started}, data(1, 1, 0, 0, 0), "retry_limit"},
 		{"final", nil, data(1, 0, 10, 0, 0), "step_order"},
 		{"final", []db.ReadStepsRow{started, second}, data(2, 0, 50, 0, 0), "usage_regression"},

@@ -2,6 +2,10 @@
 
 ## Phase 2 · Jarvis
 
+Days 43 and 44 add [continuous local conversation and automatic spoken replies](README.md#hands-free-conversation-and-automatic-replies) in the Windows companion.
+
+Days 41 and 42 add [local Faster-Whisper Small and improved wake detection](README.md#windows-background-assistant) to the Windows companion. Chrome uses its own speech engine.
+
 Days 39 and 40 add [natural language planning](README.md#jarvis-local-ai-planner) and [Windows background wake detection](README.md#windows-background-assistant) with operator confirmation.
 
 Days 37 and 38 add [workspace files and ordered desktop actions](README.md#jarvis-files-and-multi-step-commands) with one operator review and per-step results.
@@ -139,3 +143,5 @@ The [handover](HANDOVER.md) records verification results, the local release cand
 2. Execution infrastructure: durable jobs, workers, bounded agent loop, tools, checkpoints, recovery.
 3. Security and DevOps capability: deterministic policy, approvals, audit, restricted diagnostic tools.
 4. Release readiness: dashboard, events, evaluation, load/failure tests, Docker, CI, documentation.
+
+Days 45 and 46 implemented optional Groq chat routing and Brave-first YouTube selection.

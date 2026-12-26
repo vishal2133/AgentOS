@@ -5,8 +5,22 @@ import { VoiceInput } from "./voice";
 
 type Step = {
   app: string;
+  pick?: number;
+  channel?: string;
+  topic?: string;
   url?: string;
-  operation?: "create" | "mkdir" | "copy" | "list" | "read";
+  operation?:
+    | "music"
+    | "create"
+    | "mkdir"
+    | "copy"
+    | "list"
+    | "read"
+    | "media"
+    | "calculate"
+    | "task"
+    | "system";
+  control?: string;
   path?: string;
   to?: string;
   text?: string;
@@ -17,6 +31,21 @@ type Report = {
   results: { status: string; output?: string }[];
 };
 function describe(step: Step) {
+  if (step.operation === "music")
+    return "Play · " + step.control + " · " + step.app;
+  if (step.operation === "task" || step.operation === "system")
+    return step.operation + " · " + step.control;
+  if (step.operation === "calculate")
+    return step.app ? "Open Calculator and calculate" : "Calculate";
+  if (step.operation === "media") return "Windows media · " + step.control;
+  if (step.pick)
+    return [
+      "Open YouTube result " + step.pick + " in " + step.app,
+      step.channel,
+      step.topic,
+    ]
+      .filter(Boolean)
+      .join(" · ");
   if (!step.operation) return "Open " + step.app;
   const verb = {
     create: "Create note",
@@ -48,7 +77,7 @@ const examples = [
   {
     icon: Monitor,
     label: "Windows apps",
-    items: ["Open Calculator", "Open Notepad", "Open Chrome"],
+    items: ["Open Calculator", "Open Notepad", "Open Brave", "Open Chrome"],
   },
   {
     icon: Search,
@@ -63,6 +92,8 @@ const examples = [
       "Search YouTube for piano lessons",
       "Open YouTube channel @NASA",
       "Search channel @NASA for space walks",
+      "Play the latest video from @NASA",
+      "Play the second video for piano lessons on YouTube",
     ],
   },
 ];
@@ -266,8 +297,10 @@ export function Jarvis({
             ))}
             <p>
               For a specific video, enter <b>Play</b> followed by a YouTube
-              watch link, Shorts link or youtu.be link. Search by title to
-              choose a result in Chrome.
+              watch link, Shorts link or youtu.be link. Brave is the default.
+              Add “in Chrome” to override it. Video selection uses a temporary
+              browser profile and opens the chosen result in your normal browser
+              window.
             </p>
           </fieldset>
         </>

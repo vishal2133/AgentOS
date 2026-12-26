@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .chat_http import post_chat
 from .endpoints import ollama_url
+from .speech_stream import SpeechStream
 from .contracts import ErrorKind, Message, ProviderError, Request, Response, ToolCall, Usage
 
 
@@ -68,7 +69,8 @@ def _normalize(raw: bytes, request: Request, elapsed: float) -> Response:
 
 
 class OllamaProvider:
-    def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None):
+    def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None, publish=None):
+        self.publish = publish
         self.transport = transport
 
     async def chat(self, request: Request) -> Response:
@@ -77,11 +79,11 @@ class OllamaProvider:
         payload = {
             "model": request.model,
             "messages": [_wire_message(message) for message in request.messages],
-            "stream": False,
+            "stream": self.publish is not None,
             "think": False,
             "options": {
-                "temperature": 0,
-                "num_ctx": 4096,
+                "temperature": request.temperature,
+                "num_ctx": request.context_window,
                 "num_predict": request.max_output_tokens,
             },
         }
@@ -93,5 +95,6 @@ class OllamaProvider:
             ]
 
         raw, elapsed = await post_chat(ollama_url() + "/api/chat", payload,
-                                       request.timeout_seconds, self.transport)
+                                       request.timeout_seconds, self.transport,
+                                       stream=SpeechStream(request.model, self.publish) if self.publish else None)
         return _normalize(raw, request, elapsed)

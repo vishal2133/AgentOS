@@ -1,0 +1,77 @@
+.template-options,
+.template-filters,
+.template-options label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.template-options {
+  justify-content: space-between;
+}
+.template-options label {
+  margin: 0;
+  position: relative;
+}
+.template-options svg {
+  position: absolute;
+  left: 12px;
+  color: var(--mute);
+}
+.template-options input {
+  padding-left: 36px;
+  margin: 0;
+}
+.template-filters button[aria-pressed="true"] {
+  color: #075e53;
+  border-color: #99cec3;
+  background: #def5ef;
+}
+.template-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr));
+  align-items: stretch;
+  gap: 18px;
+}
+.template-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.template-card .tile {
+  background: #dcf5ee;
+  color: #086e65;
+}
+.template-card[data-category="Career"] .tile {
+  background: #edeaff;
+  color: #684dae;
+}
+.template-card[data-category="Productivity"] .tile {
+  background: #e4efff;
+  color: #305db0;
+}
+.template-card h2 {
+  margin-top: 16px;
+}
+.template-card > p {
+  margin: 8px 0 16px;
+}
+.template-card details {
+  margin: auto 0 16px;
+  font-size: 13px;
+}
+.template-card details p {
+  white-space: pre-wrap;
+}
+.template-card summary {
+  color: var(--mute);
+  cursor: pointer;
+}
+@media (max-width: 650px) {
+  .template-filters button {
+    padding: 8px;
+  }
+  .template-options label {
+    width: 100%;
+  }
+}

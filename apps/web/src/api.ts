@@ -1,4 +1,5 @@
 export type Agent = {
+  profile?: {route: "auto" | "groq" | "local"; temperature: number};
   id: string;
   name: string;
   instructions: string;
@@ -68,7 +69,9 @@ export function client(token: string, onExpire: () => void): RequestAPI {
     const response = await fetch("/v1/" + path, {
       method,
       cache: "no-store",
-      signal: AbortSignal.timeout(path === "desktop/plan" ? 65000 : 10000),
+      signal: AbortSignal.timeout(
+        path === "desktop/plan" || path === "desktop/confirm" ? 65000 : 10000,
+      ),
       headers: {
         "Content-Type": "application/json",
         ...(token ? { Authorization: "Bearer " + token } : {}),

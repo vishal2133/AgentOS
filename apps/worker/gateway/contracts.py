@@ -27,6 +27,8 @@ class Tool(Contract):
 
 
 class Request(Contract):
+    temperature: float = Field(default=0, ge=0, le=1)
+    context_window: Literal[4096, 8192] = 4096
     model: str = "qwen3:4b"
     messages: tuple[Message, ...] = Field(min_length=1, max_length=40)
     tools: tuple[Tool, ...] = Field(default=(), max_length=16)
