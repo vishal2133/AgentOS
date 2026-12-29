@@ -1,7 +1,9 @@
 package main
 
 import (
+	"agentos.local/api/internal/db"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -83,6 +85,47 @@ func voiceMatch(text string, targets []voiceTarget) (voiceTarget, string, bool) 
 		return voiceTarget{}, "", false
 	}
 	return chosen, strings.TrimSpace(strings.Join(words[best+1:], " ")), true
+}
+
+var openAgent = regexp.MustCompile(`(?i)^(?:hey jarvis[, ]+)?(?:please )?(?:open|launch|bring up|pull up) (.+)$`)
+
+var agentQualifier = regexp.MustCompile(`(?i)^(?:my |the )?(?:agent ?os agent |agent )?`)
+var agentSuffix = regexp.MustCompile(`(?i)(?: agent)?(?: in agent ?os)?$`)
+
+func (a *authAPI) agentShortcut(ctx context.Context, p principal, command string) (desktopAction, bool, error) {
+	if len(command) > 512 {
+		return desktopAction{}, false, nil
+	}
+	browser, phrase := browserChoice(strings.TrimRight(strings.TrimSpace(command), "?! ."))
+	match := openAgent.FindStringSubmatch(phrase)
+	if match == nil {
+		return desktopAction{}, false, nil
+	}
+	rows, err := a.q.ListAgents(ctx, db.ListAgentsParams{UserID: p.owner, Limit: 101})
+	if err != nil {
+		return desktopAction{}, false, err
+	}
+	if len(rows) > 100 {
+		return desktopAction{}, false, nil
+	}
+	targets := make([]voiceTarget, 0, len(rows))
+	for _, row := range rows {
+		targets = append(targets, voiceTarget{Agent: row.ID.String(), Name: row.Name})
+	}
+	target, rest, ok := voiceMatch(match[1], targets)
+	if !ok || rest != "" {
+		label := agentQualifier.ReplaceAllString(match[1], "")
+		label = agentSuffix.ReplaceAllString(label, "")
+		target, rest, ok = voiceMatch(label, targets)
+		if !ok || rest != "" {
+			return desktopAction{}, false, nil
+		}
+	}
+	app := "Brave"
+	if browser == "chrome" {
+		app = "Chrome"
+	}
+	return desktopAction{App: app, URL: "http://127.0.0.1:5173/#agent=" + target.Agent}, true, nil
 }
 
 var voiceAsk = regexp.MustCompile(`(?i)^(?:ask|talk to|speak to|message|consult) (?:my |the )?(?:agent )?(.+)$`)

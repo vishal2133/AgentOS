@@ -210,6 +210,7 @@ func launchDesktop(action desktopAction) error {
 }
 
 type desktopGate struct {
+	page          pageContext // serialized by running, never persisted or audited
 	groqKey       string
 	mu            sync.Mutex
 	session       []byte
@@ -284,6 +285,17 @@ func (a *authAPI) desktopPreview(w http.ResponseWriter, r *http.Request, p princ
 		return
 	}
 	steps, ok := parsePlan(in.Command)
+	if !ok {
+		action, matched, err := a.agentShortcut(r.Context(), p, in.Command)
+		if err != nil {
+			reject(w, 503)
+			return
+		}
+		if matched {
+			steps = []desktopStep{{desktopAction: action}}
+			ok = true
+		}
+	}
 	if !ok || (!in.Plan && (len(steps) != 1 || steps[0].Operation != "" || steps[0].Pick != 0)) {
 		reject(w, 400)
 		return
@@ -317,6 +329,7 @@ func (a *authAPI) desktopConfirm(w http.ResponseWriter, r *http.Request, p princ
 		step := steps[index]
 		return auditSecurity(ctx, a.q, p, kind, map[string]any{"app": step.App, "operation": step.Operation, "control": step.Control, "id": id, "step": index + 1, "total": len(steps)})
 	}
+	a.desktop.page.bind(p.sessionHash, time.Now())
 	reports := a.desktop.executePlan(r.Context(), steps, audit, func(ctx context.Context, s desktopStep) (string, error) { return a.personalTask(ctx, p, s) })
 	statusText := "completed"
 	if reports[len(reports)-1].Status != "completed" {
@@ -378,6 +391,10 @@ func (g *desktopGate) executePlan(ctx context.Context, steps []desktopStep, audi
 				err = g.launch(step.desktopAction)
 			}
 			report.Output = step.Text
+		} else if step.Operation == "vision" {
+			report.Output, err = inspectScreen(ctx, step)
+		} else if step.Operation == "screen" {
+			report.Output, err = g.page.execute(ctx, step)
 		} else if step.Operation == "media" || step.Operation == "system" {
 			if g.media == nil {
 				err = mediaUnavailable

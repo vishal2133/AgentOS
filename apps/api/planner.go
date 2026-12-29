@@ -216,7 +216,7 @@ func validateProposal(commands []string) ([]desktopStep, bool) {
 			return nil, false
 		}
 		step, ok := parseStep(strings.TrimSpace(command))
-		if !ok || step.Operation == "media" || step.Operation == "calculate" || step.Operation == "task" || step.Operation == "system" || step.Operation == "music" {
+		if !ok || step.Operation == "vision" || step.Operation == "screen" || step.Operation == "media" || step.Operation == "calculate" || step.Operation == "task" || step.Operation == "system" || step.Operation == "music" {
 			return nil, false
 		}
 		steps = append(steps, step)

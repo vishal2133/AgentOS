@@ -1,11 +1,18 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('pause','resume','next','previous','forward','back','mute','unmute','louder','quieter','volume','probe','brightness','screenshot','minimize','restore')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('pause','resume','next','previous','forward','back','mute','unmute','louder','quieter','volume','probe','brighter','dimmer','brightness','screenshot','minimize','restore')][string]$Action,
     [ValidateRange(0,100)][int]$Level
 )
 $ErrorActionPreference = 'Stop'
-if ($Action -eq 'brightness') {
+if ($Action -in 'brightness','brighter','dimmer') {
+    if ($Action -ne 'brightness') {
+        $display = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Where-Object Active | Select-Object -First 1
+        if (!$display) { throw 'No supported display' }
+        if (!$Level) { $Level = 10 }
+        $delta = if ($Action -eq 'brighter') { $Level } else { -$Level }
+        $Level = [Math]::Min(100,[Math]::Max(1,([int]$display.CurrentBrightness + $delta)))
+    }
     if ($Level -lt 1) { throw 'Brightness must be 1 to 100' }
-    $monitor = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Where-Object Active | Select-Object -First 1
+    $monitor = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Where-Object { $_.Active -and (!$display -or $_.InstanceName -eq $display.InstanceName) } | Select-Object -First 1
     if (!$monitor) { throw 'No supported display' }
     $result = Invoke-CimMethod -InputObject $monitor -MethodName WmiSetBrightness -Arguments @{Timeout=[uint32]0;Brightness=[byte]$Level}
     if ($result.ReturnValue -ne 0) { throw 'Brightness rejected' }
@@ -65,8 +72,8 @@ public static class JarvisVolume {
         switch(action){
             case "probe":return;
             case "mute":case "unmute":volume.SetMute(action=="mute",IntPtr.Zero);return;
-            case "louder":current+=0.05f;break;
-            case "quieter":current-=0.05f;break;
+            case "louder":current+=(percent==0?5:percent)/100f;break;
+            case "quieter":current-=(percent==0?5:percent)/100f;break;
             case "volume":current=percent/100f;break;
             default:throw new ArgumentException();
         }

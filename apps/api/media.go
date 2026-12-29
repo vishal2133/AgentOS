@@ -16,8 +16,34 @@ var mediaUnavailable = errors.New("media command unavailable")
 var systemUnavailable = errors.New("system control unavailable")
 var brightnessRequest = regexp.MustCompile(`^set (?:the )?brightness (?:to )?([0-9]{1,3})(?: ?%| percent)?$`)
 
+var relativeLevel = regexp.MustCompile("^(increase|decrease|raise|lower|turn up|turn down) (?:the )?(?:screen |system )?(brightness|volume)(?: by ([1-9][0-9]?|100)(?: ?%| percent)?)?$")
+
 func systemStep(raw string) (desktopStep, bool) {
-	s := strings.ToLower(strings.TrimRight(raw, ".?!"))
+	s := strings.ToLower(spokenRequest.ReplaceAllString(strings.TrimRight(raw, ".?!"), ""))
+	s = strings.ReplaceAll(s, "screen brightness", "brightness")
+	switch s {
+	case "brightness up", "turn brightness up", "turn the brightness up", "make it brighter":
+		s = "increase brightness"
+	case "brightness down", "turn brightness down", "turn the brightness down", "make it dimmer":
+		s = "decrease brightness"
+	}
+	if m := relativeLevel.FindStringSubmatch(s); m != nil {
+		up := m[1] == "increase" || m[1] == "raise" || m[1] == "turn up"
+		op, control := "system", "dimmer"
+		if up {
+			control = "brighter"
+		}
+		if m[2] == "volume" {
+			op, control = "media", "quieter"
+			if up {
+				control = "louder"
+			}
+		}
+		if m[3] != "" {
+			control += " " + m[3]
+		}
+		return desktopStep{Operation: op, Control: control, desktopAction: desktopAction{App: "Windows"}}, true
+	}
 	control := map[string]string{"minimize all windows": "minimize", "restore windows": "restore", "take a screenshot": "screenshot"}[s]
 	if m := brightnessRequest.FindStringSubmatch(s); m != nil {
 		value, _ := strconv.Atoi(m[1])
@@ -32,7 +58,7 @@ func systemStep(raw string) (desktopStep, bool) {
 	return desktopStep{Operation: "system", Control: control, desktopAction: desktopAction{App: "Windows"}}, true
 }
 
-var playbackRequest = regexp.MustCompile(`^(pause|resume|play|skip|next|previous|skip to next|skip to the next|go to the next|go to the previous|mute|unmute)(?: (?:the |this |current )?(?:youtube )?(?:video|music|song|track|playback|audio|sound|volume|youtube))?$`)
+var playbackRequest = regexp.MustCompile(`^(pause|resume|play|skip|next|previous|skip to next|skip to the next|go to the next|go to the previous|mute|unmute)(?: (?:a |the |this |current )?(?:youtube )?(?:video|music|song|track|playback|audio|sound|volume|youtube))?$`)
 var volumeRequest = regexp.MustCompile(`^(?:set |change |turn )?(?:the |system )?volume (?:to |at )?([0-9]{1,3})(?: ?%| percent)?$`)
 var mediaNames = map[string]string{
 	"pause": "pause", "resume": "resume", "play": "resume", "next": "next", "skip": "next", "previous": "previous",
@@ -66,12 +92,14 @@ func mediaStep(raw string) (desktopStep, bool) {
 	return desktopStep{Operation: "media", Control: control, desktopAction: desktopAction{App: "Windows"}}, true
 }
 
+var validLevel = regexp.MustCompile("^(?:(?:brighter|dimmer|quieter|louder|brightness) (?:100|[1-9][0-9]?)|volume (?:100|[1-9]?[0-9]))$")
+
 func controlMedia(ctx context.Context, control string) (string, error) {
 	args := strings.Fields(control)
 	switch control {
-	case "pause", "resume", "next", "previous", "mute", "unmute", "louder", "quieter", "forward", "back", "minimize", "restore", "screenshot":
+	case "brighter", "dimmer", "pause", "resume", "next", "previous", "mute", "unmute", "louder", "quieter", "forward", "back", "minimize", "restore", "screenshot":
 	default:
-		if len(args) != 2 || (args[0] != "volume" && args[0] != "brightness") {
+		if len(args) != 2 || !validLevel.MatchString(control) {
 			return "", mediaUnavailable
 		}
 		n, err := strconv.Atoi(args[1])
@@ -90,7 +118,7 @@ func controlMedia(ctx context.Context, control string) (string, error) {
 	cmd.Env = desktopEnvironment()
 	cmd.WaitDelay = time.Second
 	if err := cmd.Run(); err != nil {
-		if control == "screenshot" || control == "minimize" || control == "restore" || args[0] == "brightness" {
+		if control == "screenshot" || control == "minimize" || control == "restore" || args[0] == "brightness" || args[0] == "brighter" || args[0] == "dimmer" {
 			return "", systemUnavailable
 		}
 		return "", mediaUnavailable
@@ -98,7 +126,7 @@ func controlMedia(ctx context.Context, control string) (string, error) {
 	if control == "screenshot" {
 		return "Primary display captured in Pictures under Jarvis Screenshots.", nil
 	}
-	if control == "minimize" || control == "restore" || args[0] == "brightness" {
+	if control == "minimize" || control == "restore" || args[0] == "brightness" || args[0] == "brighter" || args[0] == "dimmer" {
 		return "Windows control completed: " + control + ".", nil
 	}
 	return "Windows media control completed: " + control + ".", nil

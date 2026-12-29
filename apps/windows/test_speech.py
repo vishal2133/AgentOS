@@ -10,13 +10,112 @@ import speech
 
 
 class SpeechTests(unittest.TestCase):
-    def test_uncertain_turn_rearms_only_with_fresh_wake(self):
+    def test_stream_packets_preserve_audio_and_never_publish_standby(self):
+        blocks = [bytes([index])*960 for index in range(12)]
+        with patch.object(speech, "STREAM_PCM", True), patch.object(speech, "emit") as emit:
+            wake = speech.LiveFrames([], None, waiting=True)
+            wake.send(blocks)
+            emit.assert_not_called()
+            live = speech.LiveFrames([], None)
+            for block in blocks:
+                live.send([block])
+            self.assertEqual([call.args[0] for call in emit.call_args_list], ["pcm"]*3)
+            self.assertEqual(b"".join(speech.base64.b64decode(call.args[1])
+                                      for call in emit.call_args_list), b"".join(blocks))
+
+    def test_streamed_followup_only_dispatches_once_after_silence(self):
+        sound = bytes([16])*960
+        frames = [sound]*28 + [bytes(960)]*speech.TURN_PAUSE
+        seen = []
+        def source(*args):
+            for frame in frames:
+                seen.append(frame)
+                yield frame
+        events = []
+        def record(state, text=""):
+            events.append((state, len(seen), text))
+        with patch("sounddevice.RawInputStream"), patch.object(speech, "STREAM_PCM", True), \
+                patch.object(speech, "microphone", source), patch.object(speech, "emit", record), \
+                patch.object(speech.webrtcvad, "Vad") as vad, \
+                patch.object(speech, "decode", return_value=("Open chess", False)) as decode:
+            vad.return_value.is_speech.side_effect = lambda frame, rate: frame == sound
+            self.assertTrue(speech.listen(object(), None, speech.FOLLOWUP_SECONDS,
+                                          followup=True, reply=speech.Queue()))
+        self.assertTrue(any(state=="pcm" and n<28 for state,n,_ in events))
+        self.assertEqual([e for e in events if e[0] in ("draft","review")],
+                         [("draft",len(frames),"Open chess")])
+        decode.assert_called_once()
+
+    def test_wake_candidate_requires_wake_validation(self):
+        model = object()
+        with patch.object(speech, "decode", return_value=None) as decode:
+            wake = speech.LiveFrames([], model, waiting=True)
+            wake.speculate([bytes(960)]*12, 4)
+            self.assertIsNone(wake.candidate.result(timeout=2))
+            self.assertTrue(decode.call_args.args[2])
+
+    def test_live_caption_never_becomes_a_command(self):
+        row = SimpleNamespace(text="Open chess", avg_logprob=-0.2, no_speech_prob=0.01)
+        model = SimpleNamespace(transcribe=lambda *args, **kwargs: ([row], None))
+        sound = b"\x10\x10" * speech.FRAME
+        live = speech.LiveFrames([sound] * 4, model)
+        with patch.object(speech, "emit") as emit:
+            live.preview([sound] * 40)
+            live.worker.join(2)
+            next(live)
+            live.preview([sound] * 90)
+            live.worker.join(2)
+            next(live)
+            emit.assert_called_once_with("partial", "Open chess")
+            self.assertIsNone(live.candidate)
+
+    @patch.object(speech, "STREAM_PCM", True)
+    def test_resume_speaking_discards_early_result(self):
+        sound = b"\x10\x10" * speech.FRAME
+        silence = bytes(2 * speech.FRAME)
+        for resumed in (False, True):
+            frames = [sound] * 15 + [silence] * 10
+            if resumed:
+                frames += [sound] * 10
+            live = speech.LiveFrames(frames + [silence] * 25, object())
+            with patch.object(speech.webrtcvad, "Vad") as vad, patch.object(
+                    speech, "decode", return_value=("Open", False)), patch.object(speech, "emit") as emit:
+                vad.return_value.is_speech.side_effect = lambda frame, rate: frame == sound
+                first = []
+                original = live.speculate
+                def record(parts, padding):
+                    original(parts, padding)
+                    live.worker.join(2)
+                    first.append(live.candidate)
+                live.speculate = record
+                audio = speech.phrase(live, speech.TURN_PAUSE)
+                self.assertIsNotNone(audio)
+                self.assertEqual(len(first), 2 if resumed else 1)
+                self.assertIs(live.candidate, first[-1])
+                if resumed:
+                    self.assertIsNot(live.candidate, first[0])
+                self.assertEqual({c.args[0] for c in emit.call_args_list}, {"pcm"})
+
+    def test_approval_audio_has_no_live_decode(self):
+        sound = b"\x10\x10" * speech.FRAME
+        with patch.object(speech.webrtcvad, "Vad") as vad, patch.object(speech, "emit") as emit:
+            vad.return_value.is_speech.side_effect = lambda frame, rate: frame == sound
+            with patch.object(speech.LiveFrames, "speculate") as early:
+                speech.phrase([sound]*90 + [bytes(960)]*50, speech.APPROVAL_PAUSE)
+                early.assert_not_called()
+                emit.assert_not_called()
+
+    def test_uncertain_turn_accepts_rephrase_but_never_approval(self):
         with patch.object(speech, "listen", side_effect=["retry", True, False]) as listen:
             with patch("queue.Queue.get", side_effect=[False, False]):
                 speech.conversation(None, None, speech.Queue())
         self.assertEqual([call.kwargs["followup"] for call in listen.call_args_list], [False]*3)
+        with patch.object(speech, "listen", side_effect=["retry", True, False]) as listen:
+            with patch("queue.Queue.get", side_effect=[True, True]):
+                speech.conversation(None, None, speech.Queue())
+        self.assertEqual([call.kwargs["followup"] for call in listen.call_args_list], [False, True, True])
         with patch.object(speech, "listen", return_value="retry") as listen:
-            with patch("queue.Queue.get", return_value=True):
+            with patch("queue.Queue.get", return_value="approval"):
                 speech.conversation(None, None, speech.Queue())
         self.assertEqual(listen.call_count, 1)
 
@@ -89,6 +188,20 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(events,["ready","listening","processing","draft"])
         self.assertTrue(replies.empty())
 
+    def test_f8_resets_followup_silently(self):
+        events = []
+        def emit(state, text=""):
+            events.append(state)
+            if len(events) == 1:
+                speech.KEY_WAKE.set()
+        with patch("sounddevice.RawInputStream"), patch.object(speech, "emit", emit), \
+                patch.object(speech, "microphone", side_effect=[iter([b"old"]), iter([b"fresh"])]), \
+                patch.object(speech, "phrase", lambda frames, _: next(frames)), \
+                patch.object(speech, "decode", return_value=("Open YouTube", False)) as decode:
+            speech.listen(None, None, speech.FOLLOWUP_SECONDS, followup=True, reply=speech.Queue())
+        decode.assert_called_once_with(None, b"fresh", False)
+        self.assertEqual(events, ["listening", "listening", "draft"])
+
     def test_parent_shutdown_stops_child(self):
         # Exercise the pipe guard alone, without loading a model or opening audio.
         child = subprocess.run(
@@ -117,8 +230,8 @@ class SpeechTests(unittest.TestCase):
         silence = bytes(960)
         with patch.object(speech.webrtcvad, "Vad") as vad:
             vad.return_value.is_speech.side_effect = lambda frame, rate: frame == sound
-            for count, pause, expected in [(30, speech.TURN_PAUSE, 24), (90, speech.TURN_PAUSE, 32),
-                                           (170, speech.TURN_PAUSE, 40), (30, speech.APPROVAL_PAUSE, 48)]:
+            for count, pause, expected in [(30, speech.TURN_PAUSE, 16), (90, speech.TURN_PAUSE, 30),
+                                           (170, speech.TURN_PAUSE, 36), (30, speech.APPROVAL_PAUSE, 48)]:
                 audio = speech.phrase([sound] * count + [silence] * 60, pause)
                 self.assertEqual(len(audio), (count + expected) * speech.FRAME)
             audio = speech.phrase([sound]*90 + [silence]*28 + [sound]*20 + [silence]*60, speech.TURN_PAUSE)
@@ -150,6 +263,11 @@ class SpeechTests(unittest.TestCase):
         self.assertTrue(check("Open YouTube", "Open Chrome"))
         self.assertTrue(check("Open YouTube and delete a file", "Open YouTube and delete a file"))
         self.assertTrue(check("Cancel meeting", "Cancel meeting"))
+        self.assertFalse(check("Open D.S.A. Mentor.", "Open DSA Mentor"))
+        self.assertFalse(check("Hey Jarvis open code reviewer", "Hey Jarvis open code reviewer", True))
+        self.assertFalse(check("Open System Design Architect", "Open System Design Architect"))
+        self.assertTrue(check("Open DSA Mentor", "Open Code Reviewer"))
+        self.assertTrue(check("Open DSA Mentor then open Gmail", "Open DSA Mentor then open Gmail"))
 
     def test_followup_wake_replies_and_accepts_command(self):
         replies = speech.Queue()

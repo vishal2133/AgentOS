@@ -48,6 +48,7 @@ try {
       assert.equal(route.request().headers().authorization, "Bearer dashboard");
       return route.fulfill({status: remembered ? 200 : 401, json: remembered ? {user_id:"fixture"} : {}});
     }
+    if (path.endsWith("/chats")) return route.fulfill({json:{items:[],more:false}});
     const data = {
       "auth/login": { token: "test" },
       dashboard,
@@ -100,6 +101,14 @@ try {
   }
   await page.locator("tbody .name").first().click();
   await page.getByText(/model reached its output limit/).waitFor();
+  const target = "12345678-1111-4444-8888-123456789abc";
+  agents[1].id = target;
+  await page.goto("http://127.0.0.1:5173/#agent=" + target);
+  await page.reload();
+  assert.equal(await page.getByLabel("Chat agent").inputValue(), target);
+  await page.goto("http://127.0.0.1:5173/#agent=12345678-1111-4444-8888-123456789abd");
+  await page.getByText("This agent is unavailable or archived.").waitFor();
+  assert.equal(await page.getByLabel("Chat agent").count(), 0);
   assert.deepEqual(errors, []);
   console.log("Dashboard launcher, mobile width and failure help passed");
 } finally {

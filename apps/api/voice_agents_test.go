@@ -81,6 +81,44 @@ func TestVoiceAgentsDB(t *testing.T) {
 	if runRequest(handler, "GET", "/v1/agents", token, "", "").Code != 403 {
 		t.Fatal("device gained dashboard access")
 	}
+	previewAgent := func(command string, want int, app string, id pgtype.UUID) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"command": command, "plan": true})
+		rec := runRequest(handler, "POST", "/v1/desktop/preview", token, "", string(body))
+		if rec.Code != want {
+			t.Fatalf("%s returned %d", command, rec.Code)
+		}
+		if want == 200 {
+			var out struct {
+				Steps  []desktopStep
+				Ticket string
+			}
+			if json.Unmarshal(rec.Body.Bytes(), &out) != nil || len(out.Steps) != 1 || out.Ticket == "" || out.Steps[0].URL != "http://127.0.0.1:5173/#agent="+id.String() || out.Steps[0].App != app {
+				t.Fatal(command, rec.Body.String())
+			}
+		}
+	}
+	previewAgent("Hey Jarvis, open D S A Mentor.", 200, "Brave", author)
+	previewAgent("Open my interview coach agent", 200, "Brave", lead)
+	previewAgent("Open agent code reviewer in Chrome", 200, "Chrome", reviewer)
+	previewAgent("Open DSA Mentor in AgentOS", 200, "Brave", author)
+	previewAgent("Open DSA Mentor and send an email", 400, "", author)
+	previewAgent("Open an unknown agent", 400, "", author)
+	if _, err := tx.Exec(ctx, "SAVEPOINT catalog_shortcuts"); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]pgtype.UUID{"Personal Interview Coach": lead, "DSA Mentor": author, "Senior Code Reviewer": reviewer}
+	for name := range catalogProfiles {
+		if _, ok := ids[name]; !ok {
+			ids[name] = create(name)
+		}
+	}
+	for name, id := range ids {
+		previewAgent("Open "+name, 200, "Brave", id)
+	}
+	if _, err := tx.Exec(ctx, "ROLLBACK TO catalog_shortcuts"); err != nil {
+		t.Fatal(err)
+	}
 	type response struct {
 		Answer, Ticket, Status, Route string
 		Run                           string `json:"run_id"`
@@ -149,6 +187,7 @@ func TestVoiceAgentsDB(t *testing.T) {
 	if _, err := tx.Exec(ctx, "UPDATE agents SET archived_at=now() WHERE id=$1", reviewer); err != nil {
 		t.Fatal(err)
 	}
+	previewAgent("Open code reviewer", 400, "", reviewer)
 	if got := call("Prepare me for my upcoming backend developer interview", "", "", "", true); got.Route != "Personal Interview Coach" {
 		t.Fatal("archived participant", got)
 	}

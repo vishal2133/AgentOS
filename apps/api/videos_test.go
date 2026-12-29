@@ -34,6 +34,10 @@ func TestBrowserPreference(t *testing.T) {
 	}
 }
 func TestVideoPlan(t *testing.T) {
+	steps, valid := parsePlan("open youtube and play ludwig video")
+	if !valid || len(steps) != 1 || steps[0].Channel != "ludwig" || steps[0].Pick != 1 || steps[0].App != "Brave" {
+		t.Fatal("Ludwig voice command", steps)
+	}
 	for _, cmd := range []string{"Can you open YouTube and play a Sidemen video?", "Open YouTube and play a Sidemen video", "play Sidemen's latest video on YouTube"} {
 		plan, ok := parsePlan(cmd)
 		if !ok || len(plan) != 1 || plan[0].Channel != "Sidemen" || plan[0].Pick != 1 || plan[0].App != "Brave" {
@@ -106,6 +110,27 @@ func TestDescriptiveVideo(t *testing.T) {
 		t.Log("Selected", id)
 	}
 }
+func TestLiveLudwigPlayback(t *testing.T) {
+	if os.Getenv("AGENTOS_TEST_LUDWIG_PLAYBACK") != "1" {
+		t.Skip("opens a YouTube video in Brave")
+	}
+	steps, ok := parsePlan("open youtube and play ludwig video")
+	if !ok || len(steps) != 1 || steps[0].App != "Brave" || steps[0].Channel != "ludwig" || steps[0].Pick != 1 {
+		t.Fatal(steps)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	g := desktopGate{launch: launchDesktop, resolve: resolveVideo}
+	results := g.execute(ctx, steps, func(_ context.Context, event string, _ int) error {
+		t.Log(event)
+		return nil
+	})
+	t.Log(results)
+	if len(results) != 1 || results[0].Status != "completed" {
+		t.Fatal("launch failed")
+	}
+}
+
 func TestLiveBraveSelection(t *testing.T) {
 	if os.Getenv("AGENTOS_TEST_VIDEO") != "1" {
 		t.Skip("external opt-in")

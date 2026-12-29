@@ -1,6 +1,7 @@
 """Local-only Jarvis listener. No credentials, transcript files or action APIs."""
 import base64
 from collections import deque
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 import io
 import json
 import os
@@ -17,11 +18,12 @@ import webrtcvad
 RATE = 16000
 FRAME = 480  # 30 ms at 16 kHz
 WAKE_PAUSE = 18
-COMMAND_PAUSE = 27
-TURN_PAUSE = 24
+COMMAND_PAUSE = 22
+TURN_PAUSE = 16
 APPROVAL_PAUSE = 48
 FOLLOWUP_SECONDS = 120
 KEY_WAKE = threading.Event()
+STREAM_PCM = os.environ.get("JARVIS_STREAM_PCM") == "1" and sys.argv[1:2] in (["--conversation"], ["--listen"])
 WAKE = re.compile(r"^hey[,\s-]+jar\s*vi\s*s\b[\s,.!?:-]*", re.IGNORECASE)
 MODEL = Path(__file__).resolve().parent / "data" / "small"
 
@@ -31,6 +33,7 @@ def emit(state, text=""):
         messages = {
             "ready": "Ready for Hey Jarvis (30 seconds).",
             "listening": "Wake detected. Say your command now.",
+            "partial": "Live: " + text,
             "processing": "Microphone off. Transcribing locally...",
             "draft": "Heard: " + text,
             "review": "Uncertain: " + text,
@@ -65,6 +68,8 @@ def phrase(frames, pause_frames):
                 continue
             parts.extend(pre)
             voiced = sum(recent)
+            if isinstance(frames, LiveFrames):
+                frames.send(parts)
         else:
             parts.append(frame)
             voiced += int(audible)
@@ -76,13 +81,26 @@ def phrase(frames, pause_frames):
                 threshold = COMMAND_PAUSE
             elif pause_frames == TURN_PAUSE:
                 length = len(parts) - quiet
-                threshold = 40 if length > 160 else 32 if length > 72 else TURN_PAUSE
+                threshold = 36 if length > 160 else 30 if length > 72 else TURN_PAUSE
+            if isinstance(frames, LiveFrames):
+                frames.send([frame])
+                if audible or speech or level > floor:
+                    frames.candidate = None
+                if quiet == 0 and voiced >= 15 and not STREAM_PCM and not frames.waiting:
+                    frames.preview(parts)
+                elif (4 <= quiet < threshold and not speech and level <= floor
+                      and voiced >= 8 and frames.candidate is None):
+                    frames.speculate(parts, threshold - quiet)
             if quiet >= threshold:
                 break
             if len(parts) >= 800:
                 return None
     if voiced < 8:
         return None
+    return normalized(parts)
+
+
+def normalized(parts):
     audio = np.frombuffer(b"".join(parts), dtype="<i2").astype(np.float32) / 32768
     # Lift quiet voices without amplifying an already loud signal.
     return audio * min(4.0, 0.85 / max(0.01, float(np.abs(audio).max())))
@@ -95,8 +113,30 @@ LAUNCH = re.compile(
     r"(?: in (?:brave|chrome))?(?: please)?", re.I)
 
 
+def catalog_launches():
+    catalog = Path(__file__).resolve().parents[1] / "web" / "src" / "agentCatalog.json"
+    try:
+        names = [entry["name"] for entry in json.loads(catalog.read_text(encoding="utf-8"))]
+    except (OSError, ValueError, TypeError, KeyError):
+        names = []
+    return {name.lower() for name in names if isinstance(name, str)} | {
+        "agentos", "agent os", "interview coach", "code reviewer", "d s a mentor",
+        "data structures and algorithms mentor",
+    }
+
+
+AGENT_NAMES = catalog_launches()
+
+
+def agent_launch(text):
+    match = re.fullmatch(r"(?:please )?(?:open|launch) (?:my |the )?(?:agent )?(.+?)"
+                         r"(?: agent)?(?: in (?:brave|chrome))?", text)
+    return bool(match and match[1] in AGENT_NAMES)
+
+
 def launch_text(text):
-    return " ".join(text.lower().strip(" .!?,").split())
+    name = " ".join(text.lower().strip(" .!?,").split())
+    return re.sub(r"\bd[. ]*s[. ]*a\.? +mentor\b", "dsa mentor", name)
 
 
 def decode(model, audio, waiting):
@@ -105,7 +145,8 @@ def decode(model, audio, waiting):
     segments, _ = model.transcribe(
         audio, language="en", beam_size=3 if waiting or len(audio) <= RATE * 4 else 5, temperature=0.0,
         condition_on_previous_text=False, without_timestamps=True,
-        hotwords=None if waiting else "Calculator, Notepad, Brave, Chrome, YouTube, Google, Jarvis, Sidemen, pause, resume, skip, volume, mute, unmute",
+        hotwords=("AgentOS, DSA Mentor, Interview Coach, Code Reviewer, System Design Architect, YouTube, Ludwig, LeetCode, GitHub"
+                  + ("" if waiting else ", Calculator, Notepad, Brave, Chrome, Google, Jarvis, Sidemen, pause, resume, skip, volume, mute, unmute")),
     )
     rows = list(segments)
     if not rows or any(s.no_speech_prob > 0.8 or s.avg_logprob < -1.25 for s in rows):
@@ -122,7 +163,7 @@ def decode(model, audio, waiting):
     # Recheck only bounded, fixed launches. Never promote free-form or compound
     # requests. The companion still requires Quick Launch and a validated plan.
     name = launch_text(text)
-    if (uncertain and LAUNCH.fullmatch(name) and len(audio) <= 8 * RATE
+    if (uncertain and (LAUNCH.fullmatch(name) or agent_launch(name)) and len(audio) <= 8 * RATE
             and all(s.avg_logprob >= -0.95 and s.no_speech_prob <= 0.6 for s in rows)):
         retry, _ = model.transcribe(
             np.pad(audio, (RATE // 5, RATE // 4)), language="en", beam_size=1,
@@ -206,8 +247,108 @@ def wake_frames(frames, lost, duration):
         yield frame
 
 
+class LiveFrames:
+    """At most one speculative decode. Only the capture thread publishes text."""
+    def __init__(self, frames, model, waiting=False):
+        self.waiting = waiting
+        self.frames = iter(frames)
+        self.model = model
+        self.pending = Queue(maxsize=1)
+        self.candidate = None
+        self.worker = None
+        self.packet = bytearray()
+        self.next_frame = 19
+        self.last = ""
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        frame = next(self.frames)
+        if not self.pending.empty():
+            text = self.pending.get_nowait()
+            if text and text != self.last and not KEY_WAKE.is_set():
+                self.last = text
+                emit("partial", text)
+        return frame
+
+    def send(self, frames):
+        # One local pipe packet every 120 ms after the speech gate opens.
+        if STREAM_PCM and not self.waiting:
+            self.packet.extend(b"".join(frames))
+            if len(self.packet) >= FRAME * 2 * 4:
+                emit("pcm", base64.b64encode(self.packet).decode("ascii"))
+                self.packet.clear()
+
+    def speculate(self, parts, padding):
+        # Run full-quality final decoding during the silence window. Any new
+        # speech discards this result. No action is sent before the endpoint.
+        if self.model is None or (self.worker and self.worker.is_alive()):
+            return
+        candidate = self.candidate = Future()
+        audio = np.pad(normalized(parts), (0, padding * FRAME))
+
+        def finish():
+            try:
+                candidate.set_result(decode(self.model, audio, self.waiting))
+            except Exception as error:
+                candidate.set_exception(error)
+
+        self.worker = threading.Thread(target=finish, daemon=True)
+        self.worker.start()
+
+    def preview(self, parts):
+        if self.model is None or len(parts) < self.next_frame or (self.worker and self.worker.is_alive()):
+            return
+        self.next_frame = len(parts) + 18
+        # Bound CPU on long turns. A rolling caption is never a command.
+        self.worker = threading.Thread(target=self._decode, args=(b"".join(parts[-240:]),), daemon=True)
+        self.worker.start()
+
+    def _decode(self, raw):
+        try:
+            audio = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768
+            rows, _ = self.model.transcribe(audio, language="en", beam_size=1,
+                temperature=0.0, condition_on_previous_text=False, without_timestamps=True,
+                max_new_tokens=100)
+            text = " ".join(s.text.strip() for s in rows if s.no_speech_prob <= 0.45
+                            and s.avg_logprob >= -0.9).strip()
+            if text:
+                self.pending.put_nowait(text[:500])
+        except Exception:
+            # Optional captions must never abort or replace final recognition.
+            return
+
+
+def command_audio(frames, lost, seconds, pause, model=None):
+    # F8 during an open turn resets capture without a spoken acknowledgement.
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            live = LiveFrames(wake_frames(frames, lost, end - time.monotonic()), model)
+            audio = phrase(live, pause)
+            return audio, live.candidate if audio is not None else None
+        except KeyWake:
+            with frames.mutex:
+                frames.queue.clear()
+            emit("listening")
+            end = time.monotonic() + 25
+
+
 def listen(model, device, seconds=3600, followup=False, reply=None):
     import sounddevice as sd
+
+    candidate = None
+
+    def final_decode(audio, waiting=False):
+        if candidate is not None:
+            try:
+                return candidate.result(timeout=12)
+            except FutureTimeout:
+                raise RuntimeError("Transcription timed out")
+            except Exception:
+                pass
+        return decode(model, audio, waiting)
 
     # Retain the beginning of a command spoken while the wake phrase is decoding.
     frames = Queue(maxsize=250)
@@ -229,31 +370,39 @@ def listen(model, device, seconds=3600, followup=False, reply=None):
         while time.monotonic() < until:
             if followup:
                 pause = TURN_PAUSE if seconds == FOLLOWUP_SECONDS else APPROVAL_PAUSE
-                audio = phrase(microphone(frames, lost, seconds), pause)
+                if seconds == FOLLOWUP_SECONDS:
+                    audio, candidate = command_audio(frames, lost, seconds, pause, model)
+                else:
+                    audio = phrase(microphone(frames, lost, seconds), pause)
                 result = None
                 if audio is not None and reply is not None and seconds == FOLLOWUP_SECONDS:
-                    result = decode(model, audio, False)
+                    result = final_decode(audio)
                     if result and WAKE.fullmatch(result[0]):
                         acknowledge(stream, frames, reply)
                         emit("listening")
-                        audio = phrase(microphone(frames, lost, 25), TURN_PAUSE)
+                        audio, candidate = command_audio(frames, lost, 25, TURN_PAUSE, model)
                         result = None
                     elif result is None:
                         emit("unclear")
                         return "retry"
                 break
             try:
-                audio = phrase(wake_frames(frames, lost, until - time.monotonic()), WAKE_PAUSE)
+                source = wake_frames(frames, lost, until - time.monotonic())
+                # Standby stays private: no caption packets or route preparation.
+                # Overlap wake validation with the end pause for inline commands.
+                wake = LiveFrames(source, model, waiting=True) if STREAM_PCM else source
+                audio = phrase(wake, WAKE_PAUSE)
+                candidate = wake.candidate if STREAM_PCM and audio is not None else None
             except KeyWake:
                 # Discard buffered pre-key audio, without playing a voice greeting.
                 with frames.mutex:
                     frames.queue.clear()
                 emit("listening")
-                audio = phrase(microphone(frames, lost, 25), TURN_PAUSE)
+                audio, candidate = command_audio(frames, lost, 25, TURN_PAUSE, model)
                 result = None
                 break
             greeted = early_reply(audio, stream, frames, reply)
-            result = decode(model, audio, True)
+            result = final_decode(audio, waiting=True)
             if result is None:
                 if greeted:
                     emit("ready")
@@ -265,7 +414,7 @@ def listen(model, device, seconds=3600, followup=False, reply=None):
             if not greeted:
                 acknowledge(stream, frames, reply)
             emit("listening")
-            audio = phrase(microphone(frames, lost, 25), TURN_PAUSE)
+            audio, candidate = command_audio(frames, lost, 25, TURN_PAUSE, model)
             result = None
             break
         else:
@@ -278,7 +427,7 @@ def listen(model, device, seconds=3600, followup=False, reply=None):
             emit("idle")
             return "idle"
         emit("processing")
-        result = decode(model, audio, False)
+        result = final_decode(audio)
     if not result or not result[0]:
         emit("unclear")
         return "retry"
@@ -303,6 +452,18 @@ def check(model):
             padded = padded * 0.18 + np.random.default_rng(41).normal(0, 0.001, len(padded))
         raw = (padded * 32767).astype("<i2").tobytes()
         frames = (raw[i:i + 960] for i in range(0, len(raw) - 959, 960))
+        if index == 7:
+            def realtime(source):
+                for frame in source:
+                    time.sleep(0.03)
+                    yield frame
+            live = LiveFrames(realtime(frames), model)
+            sample = phrase(live, TURN_PAUSE)
+            if not live.last or sample is None:
+                raise RuntimeError("No live caption before final decoding")
+            result = live.candidate.result(timeout=12) if live.candidate else decode(model, sample, False)
+            passed.append(bool(result and "computer" in result[0].lower()))
+            continue
         sample = phrase(frames, WAKE_PAUSE)
         result = decode(model, sample, index != 1)
         print(json.dumps(result), flush=True)
@@ -314,8 +475,9 @@ def check(model):
             text is None,
             "calculator" in (text or ""),
             "youtube" in (text or "").replace(" ", "") and not result[1],
+            bool(text and launch_text(text) == "open dsa mentor" and not result[1]),
         ][index])
-    if len(passed) != 6 or not all(passed):
+    if len(passed) != 8 or not all(passed):
         sys.exit(1)
     print("Local speech checks passed (synthetic audio, no microphone).")
 
@@ -353,7 +515,8 @@ def conversation(model, device, resume):
                 return
         except Empty:
             return
-        if followup and result in ("idle", "retry"):
+        # Only a fresh utterance may follow unclear audio, never an approval.
+        if followup and (result == "idle" or (result == "retry" and followup == "approval")):
             return
 
 

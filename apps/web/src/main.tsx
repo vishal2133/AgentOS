@@ -213,8 +213,24 @@ function Console({
     () => client(token, () => exit("Session expired. Sign in again.")),
     [token],
   );
-  const [page, setPage] = useState("Overview");
-  const [chatAgent, selectAgent] = useState("");
+  const linkedAgent = /^#agent=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(location.hash)?.[1];
+  const [page, setPage] = useState(linkedAgent ? "Chat" : "Overview");
+  const [chatAgent, selectAgent] = useState(linkedAgent ?? "");
+  useEffect(() => {
+    function followLink() {
+      const match = /^#agent=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(location.hash);
+      if (match) {
+        selectAgent(match[1]);
+        go("Chat");
+      }
+    }
+    window.addEventListener("hashchange", followLink);
+    return () => window.removeEventListener("hashchange", followLink);
+  }, []);
+  useEffect(() => {
+    if (page === "Chat" && chatAgent && linkedAgent && linkedAgent !== chatAgent)
+      window.history.replaceState(null, "", "#agent=" + chatAgent);
+  }, [page, chatAgent, linkedAgent]);
   const [mobile, menu] = useState(false);
   const [modal, show] = useState<Modal>();
   const [tick, change] = useState(0);
@@ -237,6 +253,8 @@ function Console({
   const [loaded, mark] = useState("");
   const section = [page, offset, history].join("/");
   function go(next: string) {
+    if (next !== "Chat" && location.hash.startsWith("#agent="))
+      window.history.replaceState(null, "", location.pathname + location.search);
     setPage(next);
     move(0);
     menu(false);
@@ -516,7 +534,12 @@ function Console({
                 />
               )}
               {page === "Chat" &&
-                (agents.length ? (
+                (chatAgent && !agents.some(a => a.id === chatAgent) ? (
+                  <section className="panel">
+                    <p>This agent is unavailable or archived.</p>
+                    <button onClick={() => {selectAgent(""); go("Agents");}}>View available agents</button>
+                  </section>
+                ) : agents.length ? (
                   <AgentChat
                     {...{ agents, api, token, open, go }}
                     selected={chatAgent}

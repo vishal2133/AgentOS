@@ -82,11 +82,20 @@ func parseStep(s string) (desktopStep, bool) {
 	if strings.EqualFold(s, "list files") {
 		return desktopStep{Operation: "list"}, true
 	}
+	if step, ok := visionStep(s); ok {
+		return step, true
+	}
 	if step, ok := taskStep(s); ok {
 		return step, true
 	}
 	m := fileCommand.FindStringSubmatch(s)
 	if m == nil {
+		if step, ok := screenStep(s); ok {
+			return step, true
+		}
+		if activeSearch.MatchString(spokenRequest.ReplaceAllString(strings.TrimRight(s, ".?!"), "")) {
+			return desktopStep{}, false
+		}
 		if step, ok := musicStep(s); ok {
 			return step, true
 		}
@@ -156,7 +165,7 @@ func parsePlan(command string) ([]desktopStep, bool) {
 	steps := make([]desktopStep, 0, len(parts))
 	for _, part := range parts {
 		step, ok := parseStep(strings.TrimSpace(part))
-		if !ok {
+		if !ok || ((step.Operation == "screen" || step.Operation == "vision") && len(parts) != 1) {
 			return nil, false
 		}
 		steps = append(steps, step)
@@ -301,6 +310,22 @@ func failureReason(err error) string {
 		return "Calendar could not confirm the change. Check Google Calendar before retrying."
 	case errors.Is(err, playlistUnavailable):
 		return "Couldn't find a unique playlist. Connect YouTube or save a playlist nickname with connect.ps1."
+	case errors.Is(err, stalePage):
+		return "The page or video order changed. Check the results and ask again."
+	case errors.Is(err, recentUnavailable):
+		return "I could not verify the This week filter. Check YouTube search results."
+	case errors.Is(err, resultMissing):
+		return "I could not find that video in the current YouTube results. Try scrolling or say more of the title."
+	case errors.Is(err, resultAmbiguous):
+		return "More than one visible video matches. Please say more of the title."
+	case errors.Is(err, captionsMissing):
+		return "YouTube does not offer captions for this video."
+	case errors.Is(err, visionUnavailable):
+		return "Screen analysis failed. Check Windows OCR and local Ollama, or try read my screen."
+	case errors.Is(err, visualUnverified):
+		return "I could not verify that action. Check the active window before retrying. Typing requires an empty field."
+	case errors.Is(err, screenUnavailable):
+		return "Could not verify the active screen or control. Keep the YouTube tab visible in Brave or Chrome and check the result."
 	case errors.Is(err, systemUnavailable):
 		return "Windows could not apply this action. Brightness requires a supported built-in display."
 	case errors.Is(err, mediaUnavailable):
