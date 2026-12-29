@@ -258,6 +258,8 @@ For practice, ask **Interview me on Go concurrency** and answer during the follo
 
 ### Verified visual commands
 
+On YouTube search results, say "Scroll down", "Open the third one", "Go back", then "Find something more recent". After Jarvis scrolls or returns to results, positions count visible standard video titles. The recent command keeps the query and selects YouTube's This week filter. Jarvis checks a local fingerprint of the page and visible video order for up to two minutes in the same session. If it changes, review the active tab before trying again.
+
 For a single voice command on Google or YouTube in Brave or Chrome, say "Search here for graph algorithms" or "Type graph algorithms in the search box and click search". This submits the query to the active site. Start with an empty search field. Jarvis checks the field before submitting and checks the resulting URL. If verification fails, check the tab before repeating the request.
 
 With the intended window in front, try "Click the new tab button" in Brave or Chrome. On Google or YouTube, say "Click the search box", "Type graph algorithms in the search box", then separately "Click search". Jarvis checks the results URL against the query. On YouTube, "Click the pause button" and "Click the play button" check the resulting player control. For a blank Windows Notepad editor, try "Type meeting notes in Notepad". Text entry requires a writable Windows accessibility value, accepts a single short line of up to 100 characters with basic English punctuation, and never presses Enter.

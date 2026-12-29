@@ -264,11 +264,16 @@ public sealed class JarvisScreen {
             if(scroll.Current.VerticallyScrollable && scroll.Current.VerticalScrollPercent>0){
                 Check();
                 scroll.SetScrollPercent(ScrollPattern.NoScroll,0);
-                Thread.Sleep(600);
                 Check();
             }
         }
-        var filters=Button(doc,@"^(?:Search filters|Filters|Show search filters|Open search filters)$");
+        UI filters=null;
+        for(int i=0;i<12 && filters==null;i++){
+            Thread.Sleep(150);
+            Check();
+            filters=Find(doc,ControlType.Button,@"^(?:Search filters|Filters|Show search filters|Open search filters)$");
+        }
+        if(filters==null)return "RECENT_UNAVAILABLE";
         Glide(filters,false);
         Click(filters);
         UI week=null;
