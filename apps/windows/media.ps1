@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('pause','resume','next','previous','forward','back','mute','unmute','louder','quieter','volume','probe','brighter','dimmer','brightness','screenshot','minimize','restore')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('pause','resume','next','previous','forward','back','mute','unmute','louder','quieter','volume','probe','initialize','brighter','dimmer','brightness','screenshot','minimize','restore')][string]$Action,
     [ValidateRange(0,100)][int]$Level
 )
 $ErrorActionPreference = 'Stop'
@@ -37,8 +37,9 @@ if ($Action -eq 'screenshot') {
     return
 }
 if ($Action -eq 'volume' -and !$PSBoundParameters.ContainsKey('Level')) { throw 'Missing percentage' }
-if ($Action -in 'volume','louder','quieter','mute','unmute','probe') {
+if ($Action -in 'volume','louder','quieter','mute','unmute','probe','initialize') {
     # The method order follows the Windows Core Audio COM interfaces.
+    if (!('JarvisVolume' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -81,6 +82,8 @@ public static class JarvisVolume {
     }
 }
 '@
+    }
+    if ($Action -eq "initialize") { return }
     [JarvisVolume]::Apply($Action,$Level)
     if ($Action -ne 'probe') { return }
     Write-Output 'Default audio endpoint readable'

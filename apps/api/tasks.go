@@ -17,6 +17,9 @@ var taskNumber = regexp.MustCompile(`(?i)^(complete|reopen|mark) task (?:number 
 
 func taskStep(raw string) (desktopStep, bool) {
 	s := strings.TrimRight(spokenRequest.ReplaceAllString(raw, ""), ".!?")
+	if step, ok := financeStep(s); ok {
+		return step, true
+	}
 	step := desktopStep{Operation: "task"}
 	if m := agendaRequest.FindStringSubmatch(s); m != nil {
 		step.Control = "agenda"
@@ -68,6 +71,8 @@ func taskStep(raw string) (desktopStep, bool) {
 
 func (a *authAPI) personalTask(ctx context.Context, p principal, s desktopStep) (string, error) {
 	switch s.Control {
+	case "expenses_tools", "expense", "expenses_today", "expenses_yesterday", "expenses_month", "prices":
+		return a.finance(ctx, p, s)
 	case "agenda":
 		timed, cancel := context.WithTimeout(ctx, 9*time.Second)
 		defer cancel()

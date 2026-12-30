@@ -3,11 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -162,17 +158,9 @@ func (p *pageContext) execute(ctx context.Context, step desktopStep) (string, er
 		(typing && !safeQuery.MatchString(step.Text)) || (step.Control == "visibletitle" && !safeTitle.MatchString(step.Text)) || (!typing && step.Control != "visibletitle" && step.Text != "") {
 		return "", screenUnavailable
 	}
-	script, err := filepath.Abs("../windows/screen.ps1")
-	if err != nil {
-		return "", screenUnavailable
-	}
 	bounded, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(bounded, filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-File", script, step.Control)
-	cmd.Stdin = strings.NewReader(base64.StdEncoding.EncodeToString([]byte(step.Text)) + "\n" + p.stamp + "\n")
-	cmd.Env = desktopEnvironment()
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	out, err := nativeControls.call(bounded, "screen", step.Control, step.Text, p.stamp)
 	if err != nil || len(out) > 8192 {
 		if step.Control == "recentweek" {
 			return "", recentUnavailable

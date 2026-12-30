@@ -197,6 +197,28 @@ public sealed partial class JarvisWindow : Form {
     bool pendingCalculation,pendingScreen,pendingVision;
     bool pendingTask,pendingEvent,awaitingEvent;
     WorkProfile pendingRoutine;
+    string batchReminder;
+    int batchCount,batchFocus;
+    bool batchTasks;
+    static int SplitFocus(ref string command){
+        var match=Regex.Match(command,@"^(?<list>(?:open|launch|bring up) .+?)(?:,? (?:and then|then|and) |, )start (?:a )?(?<minutes>[1-9][0-9]{0,2})[ -]minutes? focus (?:timer|session)[.!?]*$",RegexOptions.IgnoreCase);
+        if(!match.Success)return 0;
+        int minutes=int.Parse(match.Groups["minutes"].Value);
+        if(minutes>180)throw new InvalidOperationException("Choose 1 to 180 focus minutes.");
+        command=match.Groups["list"].Value;
+        return minutes;
+    }
+    static bool SafeBatch(Reply r){
+        if(!r.batch || r.steps==null || r.steps.Length<2 || r.steps.Length>5)return false;
+        var seen=new HashSet<string>();
+        for(int i=0;i<r.steps.Length;i++){
+            var s=r.steps[i];
+            if(!QuickLaunch(new[]{s}))return false;
+            if(s.operation=="task" && i==r.steps.Length-1 && s.control=="today")continue;
+            if(!String.IsNullOrEmpty(s.operation) || s.pick!=0 || !seen.Add(s.app+" "+s.url))return false;
+        }
+        return true;
+    }
     public class Preferences {
         public bool Unified=true,Quick,LocalMemory,Interrupt,AutoRoute,ManualPlanner;
     }
@@ -207,7 +229,8 @@ public sealed partial class JarvisWindow : Form {
         if(!File.Exists(path))return new Preferences();
         return new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(path))??new Preferences();
     }
-    static void WritePreferences(string path,Preferences value){
+    static void WritePreferences(string path,Preferences value){WriteLocalSettings(path,value);}
+    static void WriteLocalSettings(string path,object value){
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
@@ -491,7 +514,12 @@ public sealed partial class JarvisWindow : Form {
         if(Regex.IsMatch(command,@"^(?:scroll (?:the page )?(up|down|to the top|to the bottom)(?: please)?|(?:play|open|click|select) (?:on )?(?:the )?(?:(?:video|result) (?:number )?)?(first|second|third|fourth|fifth|one|two|three|four|five|1st|2nd|3rd|4th|5th|[1-5])(?: (?:one|video|result|search result))?(?: from (?:the )?(?:search )?results)?)[.!?]*$",RegexOptions.IgnoreCase))return true;
         return Regex.IsMatch(command,@"^(?:what(?:['\u2019]?s| is) on my screen|what (?:do you see on my screen|am i watching)|(?:read|describe) (?:my|the) screen|close(?: it| (?:the |this )?(?:youtube )?(?:video|tab)| youtube)?|click (?:the )?(?:youtube )?(?:search|pause|play)(?: button)?|type .+ (?:in|into) (?:the )?youtube search(?: box| bar)?|(?:enter |exit )?full ?screen|(?:turn|switch|enable|disable|show|hide) (?:on |off )?(?:the )?(?:closed )?(?:captions?|subtitles?|cc)(?: on| off)?|(?:closed )?(?:captions?|subtitles?|cc) (?:on|off)|(?:(?:open|show|set|change|switch|increase|decrease|lower|best) (?:the )?)?(?:youtube |video )?quality(?: .+)?|(?:change|switch) to (?:auto|[0-9]+[pk]))[.!?]*$",RegexOptions.IgnoreCase);
     }
+    static bool FinanceRequest(string text){
+        if(Regex.IsMatch(RequestText(text),@"^(?:(?:let me know|tell me|notify me) (?:when|if) .+ (?:drops in price|gets cheaper|goes on sale|drops)|how much do i have left|how much is left in my budget|what(?:'s| is) my budget|budget status|where did my money go(?: this month)?|break down my spending)[.!?]*$",RegexOptions.IgnoreCase))return true;
+        return Regex.IsMatch(RequestText(text),@"^(?:(?:i )?(?:spent|paid)|(?:add|log|record) (?:an )?expense|(?:compare (?:the )?|check )prices?|find the best price|how much (?:did i spend|have i spent)|what did i spend|(?:show|list) my (?:monthly )?expenses|(?:today|yesterday)['\u2019]?s expenses|monthly expenses|(?:set|update|change|show|check|remove) (?:my |a )?(?:monthly )?budget|how much budget|what is my monthly budget|show (?:my )?spending|(?:track|watch) (?:the )?price of|stop (?:tracking|watching)|notify me when the price drops for|list price watches|(?:list|show) my price alerts)\b",RegexOptions.IgnoreCase);
+    }
     static bool DesktopRequest(string text){
+        if(FinanceRequest(text))return true;
         if(ScreenRequest(RequestText(text)))return true;
         if(Regex.IsMatch(RequestText(text),@"^(?:brightness|make it (?:brighter|dimmer)|(?:increase|decrease|turn|raise|lower|set) (?:up |down )?(?:the )?(?:screen )?brightness)\b",RegexOptions.IgnoreCase))return true;
         if(Regex.IsMatch(RequestText(text),@"^next question[.!?]*$",RegexOptions.IgnoreCase))return false;
@@ -508,7 +536,7 @@ public sealed partial class JarvisWindow : Form {
         if(Regex.IsMatch(RequestText(text),@"^(?:pause|resume|skip|next|previous|mute|unmute|volume|rewind|fast forward|go back 10 seconds|go to the (?:next|previous)|(?:set|change|turn|increase|decrease|raise|lower) (?:up |down )?(?:the |system )?volume)\b",RegexOptions.IgnoreCase))return true;
         return Regex.IsMatch(RequestText(text),@"^(?:open|launch|play|search|google|youtube|use (?:brave|chrome)|list files|(?:create|copy|read) (?:a )?(?:folder|file|note)|https?://)\b",RegexOptions.IgnoreCase);
     }
-    public class Reply { public int number; public bool interrupted;
+    public class Reply { public bool batch; public int number; public bool interrupted;
         public string prefix,run_id,route;
         public Turn[] history;
         public string[] profile;
@@ -575,7 +603,7 @@ public sealed partial class JarvisWindow : Form {
             RedirectStandardInput=true,RedirectStandardOutput=true
         };
         psi.EnvironmentVariables.Clear();
-        foreach(string name in new[]{"SystemRoot","TEMP","TMP","USERPROFILE","LOCALAPPDATA","APPDATA","PATH"}){
+        foreach(string name in new[]{"SystemRoot","TEMP","TMP","USERPROFILE","LOCALAPPDATA","APPDATA","PATH","JARVIS_SPEECH_DEVICE"}){
             string value=Environment.GetEnvironmentVariable(name);
             if(!String.IsNullOrEmpty(value))psi.EnvironmentVariables[name]=value;
         }
@@ -588,6 +616,8 @@ public sealed partial class JarvisWindow : Form {
         var s=steps[0];
         if(s!=null && s.operation=="music" && (s.app=="Brave" || s.app=="Chrome") && s.url==null)
             return (s.control=="spotify track" && !String.IsNullOrWhiteSpace(s.text)) || s.control=="spotify playlist" || s.control=="youtube playlist";
+        if(s!=null && s.operation=="task" && s.url==null && s.path==null && (s.control=="expenses_tools" || s.control=="prices" || s.control=="expense" || s.control=="expenses_today" || s.control=="expenses_yesterday" || s.control=="expenses_month"))
+            return !String.IsNullOrWhiteSpace(s.text) && s.text.Length<=240 && FinanceRequest(s.text);
         if(s!=null && s.operation=="task" && s.url==null && s.path==null)
             return s.control=="agenda" || (s.control=="snooze" && s.minutes>=1 && s.minutes<=1440) || s.control=="schedule" || s.control=="today" || s.control=="tomorrow" || s.control=="invalid" || s.control=="sync" || s.control=="add" || s.control=="list" || s.control=="complete" || s.control=="reopen" || s.control=="briefing";
         if(s!=null && s.operation=="vision")return s.app=="Windows" && s.url==null && s.path==null && s.pick==0 &&
@@ -607,6 +637,7 @@ public sealed partial class JarvisWindow : Form {
         if(s.app!="Brave" && s.app!="Chrome")return false;
         if(s.url=="http://127.0.0.1:5173/")return s.pick==0;
         if(Regex.IsMatch(s.url??"", @"^http://127\.0\.0\.1:5173/#agent=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z"))return s.pick==0;
+        if(Array.IndexOf(new[]{"https://www.amazon.in/","https://www.flipkart.com/","https://docs.google.com/spreadsheets/","https://www.google.com/maps/","https://www.google.com/travel/","https://music.youtube.com/","https://www.youtube.com/results?search_query=home+workout"},s.url)>=0)return s.pick==0;
         if(s.url=="https://www.chess.com/play" || s.url=="https://net11.cc/home" || s.url=="https://hianime.lu/homepage")return s.pick==0;
         if(s.url==s.app.ToLowerInvariant()+"://newtab/")return s.pick==0;
         Uri dest;
@@ -616,6 +647,15 @@ public sealed partial class JarvisWindow : Form {
             dest.UserInfo=="" && (dest.Host=="www.youtube.com" || (dest.Host=="www.google.com" && s.pick==0));
     }
     public static void Check() {
+        CheckRoutines();
+        if(!FinanceRequest("Set my monthly budget to 10000") || !DesktopRequest("Track the price of Logitech B170") || !DesktopRequest("I spent 150 rupees on lunch.") || !FinanceRequest("How much did I spend today?") ||
+            !QuickLaunch(new[]{new Step{operation="task",control="prices",text="Compare prices for Logitech M170"}}))
+            throw new Exception("Shopping and expenses routing failed");
+        string combo="Open VS Code, GitHub and start a 25-minute focus timer.";
+        if(SplitFocus(ref combo)!=25 || combo!="Open VS Code, GitHub" ||
+            !SafeBatch(new Reply{batch=true,steps=new[]{new Step{app="Calculator"},new Step{app="Notepad"}}}) ||
+            SafeBatch(new Reply{batch=true,steps=new[]{new Step{app="Calculator"},new Step{app="Calculator"}}}))
+            throw new Exception("Multi-app routing failed");
         if(!ScreenRequest(RequestText("Find something more recent.")) || !DesktopRequest("Open the third one") ||
             !QuickLaunch(new[]{new Step{operation="screen",app="Windows",control="recentweek"}}) ||
             !ScreenRequest(RequestText("Can you search here for graph algorithms?")) ||
@@ -927,7 +967,7 @@ public sealed partial class JarvisWindow : Form {
         Place(this,hint,"Brave is the default. Say in Chrome to override.",18,492,420,42);
         Place(this,autoRoute,"Auto routing: allow Groq to receive this conversation’s questions and up to three earlier exchanges for complex requests or local failures.",18,534,534,49);
         autoRoute.Visible=false;
-        Place(this,quick,"Quick launch lets nearby voices run tasks, read all screens aloud, control YouTube, type in blank Notepad or submit searches and close video tabs.",18,589,534,49);
+        Place(this,quick,"Quick launch lets nearby voices run tasks, read all screens aloud, control YouTube, log expenses, set budgets, track prices or submit searches and close video tabs.",18,589,534,49);
         quick.CheckedChanged+=delegate { InvalidatePreview(); };
         Place(this,stop,"Stop",450,494,102,32);
         stop.Click+=delegate { InvalidatePreview(); ShowDraft("Stopped. Microphone off."); };
@@ -1049,6 +1089,7 @@ public sealed partial class JarvisWindow : Form {
         waitingForWake=false;captureOpen=false;keyRequested=false;
         approvalLimit.Stop();
         sessionLimit.Stop();
+        routines.Cancel();
         generation++;
         deadline.Stop();
         if(streamStop!=null)streamStop.TrySetResult(true);
@@ -1368,6 +1409,12 @@ public sealed partial class JarvisWindow : Form {
                             if(StopPhrase(input.Text)){Resume(child,true);break;}
                             if(EndFollowup(input.Text)){Resume(child,true);break;}
                             turns++;
+                            if(scheduleTicket==null && (routines.Handles(input.Text) || FinanceRequest(input.Text))){
+                                deadline.Stop();prepared=null;previousAgentRun=null;lastScroll=null;visibleVideos=new string[0];
+                                await Work("handsfree");
+                                if(engine!=child)return;
+                                break;
+                            }
                             if(scheduleTicket==null){
                                 string scroll=ScrollCommand(RequestText(input.Text),lastScroll);
                                 if(scroll!=null)input.Text=scroll;
@@ -1603,6 +1650,18 @@ public sealed partial class JarvisWindow : Form {
         int original=generation;
         busy=true;RefreshButtons();
         try{
+            string savedPlan=null;
+            if(chat.Checked && scheduleTicket==null && (mode=="preview" || mode=="handsfree") && routines.Handles(input.Text)){
+                InvalidatePreview();
+                string replyText=routines.Resolve(input.Text,out savedPlan);
+                if(replyText!=null){
+                    await DailyReply(replyText);
+                    if(original!=generation || locked || closing)return;
+                    status.Text="Routine settings";
+                    if(mode=="handsfree")Resume(engine,false);
+                    return;
+                }
+            }
             if(mode=="listen"){
                 if(token==null){
                     bool save=rememberDevice.Checked;
@@ -1641,14 +1700,14 @@ public sealed partial class JarvisWindow : Form {
                 if(locked||closing||generation!=original)return;
                 output.Text=test.provider+" ("+test.reason+")"+Environment.NewLine+test.answer;
                 status.Text=test.provider=="Groq"?"Groq answered the test question.":"Qwen answered instead. See the reason below.";
-            }else if(chat.Checked && mode=="preview" && VisionControl(RequestText(input.Text))==null && (scheduleTicket!=null || AgentRequest(input.Text))){
+            }else if(savedPlan==null && chat.Checked && mode=="preview" && !FinanceRequest(input.Text) && VisionControl(RequestText(input.Text))==null && (scheduleTicket!=null || AgentRequest(input.Text))){
                 InvalidatePreview();
                 await AgentCommand(input.Text,null);
-            }else if(chat.Checked && mode=="preview" && VisionControl(RequestText(input.Text))==null && (localReply=daily.Reply(input.Text,DateTime.UtcNow))!=null){
+            }else if(savedPlan==null && chat.Checked && mode=="preview" && VisionControl(RequestText(input.Text))==null && (localReply=daily.Reply(input.Text,DateTime.UtcNow))!=null){
                 InvalidatePreview();
                 await DailyReply(localReply);
                 if(original==generation)status.Text="Finished.";
-            }else if(chat.Checked && mode=="preview" && !DesktopRequest(input.Text)){
+            }else if(savedPlan==null && chat.Checked && mode=="preview" && !DesktopRequest(input.Text)){
                 InvalidatePreview();
                 if(await AgentCommand(input.Text,null,true))return;
                 status.Text=autoRoute.Checked?"Choosing a provider.":"Thinking locally with Qwen.";
@@ -1658,16 +1717,18 @@ public sealed partial class JarvisWindow : Form {
                 status.Text="Finished. Choose Listen to begin a conversation.";
             }else if(mode=="preview" || mode=="voice" || mode=="handsfree"){
                 InvalidatePreview();status.Text="Preparing a local preview...";
-                string command=chat.Checked?(route!=null && route.Text==input.Text?route.Command:RequestText(input.Text)):input.Text;
+                string command=savedPlan!=null?savedPlan:chat.Checked?(route!=null && route.Text==input.Text?route.Command:RequestText(input.Text)):input.Text;
+                string reminderAfter=savedPlan==null?null:SplitDailyReminder(ref command);
+                int focusMinutes=SplitFocus(ref command);
                 var routine=WorkRoutine(command)?WorkProfile.Load(command):null;
                 if(routine!=null)command=routine.Command();
                 bool calendarRequest=CalendarCommand(command);
-                bool planned=ai.Checked && routine==null && !calendarRequest && !ScreenRequest(command);
+                bool planned=!FinanceRequest(command) && focusMinutes==0 && ai.Checked && routine==null && !calendarRequest && !ScreenRequest(command);
                 Reply proposal=null;
                 if(!planned){
                     try{proposal=await Call("desktop/preview",new{command=command,plan=true});}
                     catch(UnrecognizedCommand){
-                        if(!chat.Checked || (mode=="handsfree" && !NeedsPlan(command)) || routine!=null || calendarRequest || ScreenRequest(command) || YouTubeHome(command)!=null)throw;
+                        if(FinanceRequest(command) || savedPlan!=null || focusMinutes>0 || !chat.Checked || (mode=="handsfree" && !NeedsPlan(command)) || routine!=null || calendarRequest || ScreenRequest(command) || YouTubeHome(command)!=null)throw;
                         planned=true;
                     }
                 }
@@ -1711,6 +1772,16 @@ public sealed partial class JarvisWindow : Form {
                 pendingCalculation=proposal.steps.Length==1 && proposal.steps[0].operation=="calculate";
                 pendingTask=proposal.steps.Length==1 && proposal.steps[0].operation=="task";
                 pendingRoutine=routine;
+                batchCount=!planned && routine==null && SafeBatch(proposal)?proposal.steps.Length:0;
+                if((savedPlan!=null || focusMinutes>0) && batchCount==0){
+                    InvalidatePreview();
+                    throw new InvalidOperationException("Use two or more distinct supported apps before the focus timer.");
+                }
+                batchReminder=reminderAfter;
+                if(batchReminder!=null)output.AppendText(batchReminder+".");
+                batchFocus=focusMinutes;
+                batchTasks=batchCount>0 && proposal.steps[batchCount-1].operation=="task";
+                if(batchFocus>0)output.AppendText("Start a "+batchFocus+" minute focus timer after successful steps.");
                 pendingEvent=proposal.steps.Length==1 && proposal.steps[0].operation=="calendar";
                 if(pendingEvent){
                     output.Text=proposal.steps[0].text;
@@ -1725,7 +1796,7 @@ public sealed partial class JarvisWindow : Form {
                     return;
                 }
                 if(pendingRoutine!=null)output.AppendText("Read pending tasks and start a "+pendingRoutine.Minutes+"-minute focus timer if none is running.");
-                bool fast=quick.Checked && !ai.Checked && (routine!=null || QuickLaunch(proposal.steps));
+                bool fast=quick.Checked && !ai.Checked && (routine!=null || batchCount>0 || QuickLaunch(proposal.steps));
                 if(!fast){
                     status.Text="Review ALL steps. Confirm within 60 seconds or edit to discard.";
                     if(mode=="handsfree"){
@@ -1754,6 +1825,21 @@ public sealed partial class JarvisWindow : Form {
                 foreach(var step in result.results)text.AppendLine((++i)+". "+step.status+" "+step.output);
                 output.Text=text.ToString();
                 status.Text=result.status=="stopped"?"Stopped. Later steps skipped. Check earlier changes.":"Finished. Click Listen to rearm.";
+                if(batchCount>0){
+                    int completed=0;
+                    foreach(var item in result.results){if(item.status!="completed")break;completed++;}
+                    bool done=result.status!="stopped" && completed==batchCount;
+                    string summary=done?"Sent "+(batchCount-(batchTasks?1:0))+" launch requests.":"Stopped at step "+(completed+1)+". Check the earlier steps.";
+                    if(done && batchTasks)summary+=" "+result.results[batchCount-1].output;
+                    if(done && batchReminder!=null)summary+=" "+daily.Reply(batchReminder,DateTime.UtcNow);
+                    if(done && batchFocus>0)summary+=" "+daily.Reply("Start a "+batchFocus+" minute focus timer",DateTime.UtcNow);
+                    if(chat.Checked)await ReadAgentText(summary);
+                    if(locked||closing||original!=generation)return;
+                    output.Text=text.ToString()+summary;
+                    if(mode=="handsfree")Resume(engine,false);
+                    else if(restart)Listen();
+                    return;
+                }
                 if(pendingVision && result.results.Length==1){
                     string answer=result.results[0].output;
                     if(chat.Checked){
@@ -1802,7 +1888,7 @@ public sealed partial class JarvisWindow : Form {
                             spoken+=" "+daily.Reply("Start a "+pendingRoutine.Minutes+" minute focus timer",DateTime.UtcNow);
                         }
                         output.Text=spoken;
-                        await Speak(spoken);
+                        if(pendingTask && spoken.Length>260)await ReadAgentText(spoken);else await Speak(spoken);
                         await Task.Delay(EchoGuardMs);
                         if(locked||closing||original!=generation)return;
                     }

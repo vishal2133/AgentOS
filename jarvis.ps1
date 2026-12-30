@@ -22,7 +22,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop' -or ('JarvisWindow' -as [type])) {
 }
 Add-Type -AssemblyName System.Speech,System.Windows.Forms,System.Drawing,System.Net.Http,System.Web.Extensions
 $references = @('System.Speech','System.Windows.Forms','System.Drawing','System.Net.Http','System.Web.Extensions','System.Core','System','System.Security')
-Add-Type -Path @((Join-Path $PSScriptRoot 'apps/windows/EchoInput.cs'),(Join-Path $PSScriptRoot 'apps/windows/Jarvis.cs'),(Join-Path $PSScriptRoot 'apps/windows/DeviceLogin.cs'),(Join-Path $PSScriptRoot 'apps/windows/AgentVoice.cs')) -ReferencedAssemblies $references
+Add-Type -Path @((Join-Path $PSScriptRoot 'apps/windows/EchoInput.cs'),(Join-Path $PSScriptRoot 'apps/windows/Jarvis.cs'),(Join-Path $PSScriptRoot 'apps/windows/Routines.cs'),(Join-Path $PSScriptRoot 'apps/windows/DeviceLogin.cs'),(Join-Path $PSScriptRoot 'apps/windows/AgentVoice.cs')) -ReferencedAssemblies $references
 [JarvisWindow]::Configure($folder,$Microphone)
 if ($CheckEcho) { [JarvisWindow]::CheckEcho(); return }
 if ($Check) { [JarvisWindow]::Check(); return }

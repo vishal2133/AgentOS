@@ -10,6 +10,65 @@ import speech
 
 
 class SpeechTests(unittest.TestCase):
+    def test_gpu_fallback_in_lazy_decode(self):
+        def broken():
+            raise RuntimeError("out of memory")
+            yield None
+        gpu = SimpleNamespace(transcribe=lambda *a, **kw: (broken(), None))
+        cpu = SimpleNamespace(transcribe=lambda *a, **kw: (["ok"], None))
+        with patch.object(speech, "load_recognizer", side_effect=[(gpu, "cuda"), (cpu, "cpu")]) as load:
+            model = speech.LocalRecognizer()
+            for _ in range(2):
+                self.assertEqual(model.transcribe(None)[0], ["ok"])
+            self.assertEqual(load.call_count, 2)
+            self.assertEqual(model.device, "cpu")
+
+    def test_only_confident_simple_controls_finish_early(self):
+        sound = bytes([16])*960
+        for result, expected in [(("Scroll down.", False),10), (("Pause",True),28),
+                                 (("Open YouTube",False),24), (("Pause and wait",False),24)]:
+            live = speech.LiveFrames([sound]*28 + [bytes(960)]*60, None)
+            def finish(parts, padding):
+                live.candidate = speech.Future()
+                live.candidate.set_result(result)
+            live.speculate = finish
+            with patch.object(speech.webrtcvad, "Vad") as vad:
+                vad.return_value.is_speech.side_effect = lambda frame, rate: frame==sound
+                audio = speech.phrase(live,speech.TURN_PAUSE)
+                self.assertEqual(len(audio), (28+expected)*speech.FRAME)
+
+    def test_pause_then_correction_replaces_candidate(self):
+        sound, silence = bytes([16])*960, bytes(960)
+        for first, gap in [("Search YouTube for...", 40), ("Open YouTube.", 21),
+                           ("Open Gmail and", 45), ("Actually", 39)]:
+            frames = [sound]*25 + [silence]*gap + [sound]*20 + [silence]*65
+            live = speech.LiveFrames(frames, None)
+            results = iter([(first, False), ("Open Gmail and Calendar", False)])
+            def finish(parts, padding):
+                live.candidate = speech.Future()
+                live.candidate.set_result(next(results))
+            live.speculate = finish
+            with patch.object(speech.webrtcvad, "Vad") as vad, patch.object(speech, "emit"):
+                vad.return_value.is_speech.side_effect = lambda frame, rate: frame==sound
+                audio = speech.phrase(live, speech.TURN_PAUSE)
+                self.assertEqual(live.candidate.result()[0], "Open Gmail and Calendar")
+                self.assertGreaterEqual(len(audio)//speech.FRAME, 45+gap+min(48,gap+8))
+
+    def test_endpoint_guards(self):
+        def threshold(text, gap=0, pause=speech.TURN_PAUSE):
+            pending = speech.Future()
+            pending.set_result((text, False))
+            return speech.endpoint_frames(pause,pause,30,gap,pending)
+        self.assertEqual(threshold("Open the third one."),10)
+        self.assertEqual(threshold("Scroll down",18),26)
+        self.assertEqual(threshold("Pause",pause=speech.APPROVAL_PAUSE),48)
+        self.assertEqual(threshold("",pause=speech.WAKE_PAUSE),18)
+        self.assertEqual(threshold("Search for",pause=speech.WAKE_PAUSE),50)
+        self.assertEqual(threshold("Open YouTube and then"),50)
+        self.assertEqual(threshold("Resume",pause=speech.WAKE_PAUSE),10)
+        self.assertEqual(speech.endpoint_frames(16,16,40,0,speech.Future()),24)
+        self.assertEqual(speech.endpoint_frames(16,16,40,0,None),24)
+
     def test_stream_packets_preserve_audio_and_never_publish_standby(self):
         blocks = [bytes([index])*960 for index in range(12)]
         with patch.object(speech, "STREAM_PCM", True), patch.object(speech, "emit") as emit:

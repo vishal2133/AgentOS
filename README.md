@@ -256,6 +256,52 @@ Run `.\work-routine.ps1` to view the profile. For example, `.\work-routine.ps1 -
 
 For practice, ask **Interview me on Go concurrency** and answer during the follow-up window. For debugging, type **Explain this error** followed by the error message. Only share code you intend the selected provider to see. Jarvis cannot see your editor.
 
+### Speech performance
+
+Jarvis automatically tries the local NVIDIA GPU for Faster-Whisper Small using INT8/FP16. It warms the model with silence and falls back to CPU INT8 when acceleration is unavailable. A runtime GPU failure retries the utterance once on CPU. The speech subprocess can use the existing CUDA 12 libraries from the standard per-user Ollama installation. No new packages are required. To prefer CPU for battery life or GPU memory, set `$env:JARVIS_SPEECH_DEVICE='cpu'` before launching Jarvis.
+
+Run `powershell.exe -NoProfile -File .\apps\windows\benchmark-speech.ps1` to measure warm decoder latency for ten synthetic commands at three speaking rates. It opens no microphone and executes no commands. The p50 and p95 exclude microphone endpoint detection, API approval, app startup and speech playback. Use `.\jarvis.ps1 -Check` for offline companion tests. Short, confident controls such as "Scroll down" or "Go back" can finalize after 300 ms of detected quiet. Voice detection, decoding and execution add time. Ordinary live commands allow at least 720 ms when a transcript is available, with longer pauses for long turns. An unfinished phrase like "Search YouTube for" can wait up to 1.5 seconds for more speech. A pause earlier in the turn increases the next wait for that turn only. New speech discards the provisional result. Timing is heuristic and depends on microphone noise, transcription quality and how quickly decoding finishes. Partial transcripts never execute commands.
+
+### Price comparisons and expense history
+
+Say "Set my monthly budget to 10,000 rupees", "How much is left in my budget?" or "Remove my budget". The limit repeats each month. Spending starts fresh at midnight India time on the first day. Recording an expense gives a spoken warning when crossing 80%, reaching the limit or going over. A large purchase gives the highest applicable warning. Removing the limit preserves all expenses.
+
+"Where did my money go this month?" groups recorded descriptions using keywords for food, transport, bills, health, education, entertainment, shopping and other. This includes older expenses. Use specific descriptions such as "metro" or "lunch" for better classification.
+
+"Track the price of Logitech B170" or "Let me know when Logitech B170 gets cheaper" adds a background watch. "List price watches" gives the last matched prices. "Stop tracking Logitech B170" removes the watch. Use the same product name and include a model number. Up to ten watches are supported. Each sends the query to Amazon India and Flipkart, first on a background poll and then about every six hours while signed in. Checks run one at a time. Each store's first matching title becomes its reference. Later lower prices on that title generate a tray notification and a queued spoken alert. Missing results, changed titles and store blocks can delay updates. Last observed prices may be stale. Quick Launch allows nearby voices to change these settings.
+
+With Unified voice enabled, say "Compare prices for Logitech B170". This sends the product query to Amazon India and Flipkart in a disposable Brave session using the existing Playwright installation. Jarvis compares the lowest listed rupee price among up to 40 sampled cards per store containing all requested words. Include a model number and variant. Delivery charges, discounts and exact variant equivalence are unverified. Site changes or access restrictions may leave one or both prices unavailable. No purchase is made.
+
+Say "I spent 150 rupees on lunch", "Log an expense of 25.50 for tea", "How much did I spend today?", "Show my expenses yesterday" or "How much have I spent this month?". Use digits and a short description. Each statement adds a separate entry under your signed-in account in local PostgreSQL. Totals use India time and include up to four recent descriptions in the spoken response. Quick Launch permits nearby voices to log and read expenses. Turn it off to review each request. The ledger is separate from Sheets and bank accounts.
+
+### Personal voice routines
+
+In unified mode, try "Start my day", "Time to relax", "Plan my evening", "Start interview preparation" or "Set up my coding environment". Say "List my routines" or "Show routine start my day" to review them.
+
+Say "When I say start my evening, open Gmail and Chess". Listen to the readback and say "Confirm routine" within 60 seconds or "Cancel routine". Saving does not run the routine. Say "Start my evening" to run it. Teach the same name again to replace it or say "Delete routine start my evening" and confirm.
+
+Use a name beginning with start, set up, time for, time to, plan, prepare, my, begin or get ready for. Use two to five steps beginning with open. Supported destinations include my project, VS Code, AgentOS, GitHub, LeetCode, Google Drive, Google Calendar, Gmail, YouTube, Chess, ChatGPT, news, anime, NetMirror, downloads, Notepad and Calculator. Optionally finish with "review my tasks" and "start a 25 minute focus timer".
+
+Everyday presets also include "Start my morning update" (News and Gmail), "Start entertainment" (YouTube Music and YouTube), "Start shopping" (Amazon India and Flipkart), "Start my workout" (home workout results and Calendar), "Start expense tracking" (Sheets and Calculator), "Plan my trip" (Maps, Travel and Calendar), and "Get ready for bed" (Calendar and today's tasks). These open tools for manual use. Shopping does not compare prices automatically and Sheets does not enter transactions.
+
+The workout and bedtime routines add a one-time local reminder after 20 and 15 minutes respectively. You can end a custom launch list with "and remind me to drink water in 30 minutes", "and remind me to stretch in 10 minutes" or "and remind me to wind down in 15 minutes". Use 1 to 180 minutes. These share the session timer with focus mode. Existing timers stay active and closing Jarvis clears the timer.
+
+Up to 30 routines are stored as device preferences in `%LOCALAPPDATA%\AgentOS\Jarvis\voice-routines.json` after the first edit. They are shared within this Windows profile. Run requests use the authenticated desktop preview and confirmation flow. Quick Launch permits nearby voices to run supported routines.
+
+### Multi-app voice commands
+
+Try "Open VS Code, GitHub and LeetCode" or "Open my project, GitHub, review my pending tasks and start a 25 minute focus timer". Quick Launch supports two to five distinct fixed launch destinations or a combination ending with today's task list. A final focus timer can run for 1 to 180 minutes. It starts after the earlier requests succeed and leaves an existing timer alone.
+
+Keep Quick Launch off to review the steps before execution. Nearby voices can trigger these lists when it is enabled. A launch request confirms Windows accepted the request. The app may still be loading. A failure skips later steps and leaves earlier launches in place.
+
+### Persistent Windows controls
+
+The native Jarvis API warms one hidden Windows PowerShell helper at startup to avoid recompiling UI Automation and audio controls for every request. The API sends only validated controls over private process pipes after authorization and audit. No additional network port is needed. Each action resolves the current foreground window or device again. OCR and vision remain on demand.
+
+If the helper times out or returns an invalid response, the API discards it. A later request starts a fresh helper. Jarvis never automatically repeats an action with an unknown outcome. Inspect the desktop before retrying. Restart the API after changing the Windows helper or its compiled control code.
+
+For a read-only Windows benchmark, run `$env:TEST_WINDOWS_ENGINE='1'` and `go test -run TestWindowsEngine -v -count=1` from `apps/api`. This measures media endpoint checks and pipe recovery without changing playback or volume.
+
 ### Verified visual commands
 
 On YouTube search results, say "Scroll down", "Open the third one", "Go back", then "Find something more recent". After Jarvis scrolls or returns to results, positions count visible standard video titles. The recent command keeps the query and selects YouTube's This week filter. Jarvis checks a local fingerprint of the page and visible video order for up to two minutes in the same session. If it changes, review the active tab before trying again.

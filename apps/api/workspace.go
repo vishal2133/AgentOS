@@ -146,7 +146,53 @@ func parseStep(s string) (desktopStep, bool) {
 	return step, ok
 }
 
+// Only expand omitted launch verbs in lists of fixed destinations.
+// Free-form text, queries and file contents retain their original grammar.
+var launchListSplit = regexp.MustCompile("(?i)(?:, *| +(?:and +then|and|then|also) +)(?:(?:and|then|also) +)*")
+var launchTarget = regexp.MustCompile("(?i)^(?:(?:open|launch|start|bring up) +)?(?:my project|agent ?os(?: in vs ?code)?|vs ?code|visual studio code|notepad|calculator|downloads|github|leet ?code|gmail|google calendar|google drive|youtube|chess|chatgpt|news|anime|netmirror|amazon|flipkart|google sheets|google maps|google travel|youtube music|workouts)(?: (?:in|from) (?:brave|chrome))?$")
+var launchVerb = regexp.MustCompile("(?i)^(?:open|launch|start|bring up) +")
+
+func launchList(command string) ([]desktopStep, bool) {
+	s := spokenRequest.ReplaceAllString(strings.TrimRight(strings.TrimSpace(command), ".?!"), "")
+	if !launchVerb.MatchString(s) {
+		return nil, false
+	}
+	parts := launchListSplit.Split(s, 6)
+	if len(parts) < 2 || len(parts) > 5 {
+		return nil, false
+	}
+	var steps []desktopStep
+	for i, part := range parts {
+		if i == len(parts)-1 && regexpTaskList.MatchString(part) {
+			step, ok := parseStep("List my tasks for today")
+			if !ok || step.Operation != "task" || step.Control != "today" {
+				return nil, false
+			}
+			steps = append(steps, step)
+			continue
+		}
+		if !launchTarget.MatchString(part) {
+			return nil, false
+		}
+		name := launchVerb.ReplaceAllString(part, "")
+		if strings.EqualFold(name, "leet code") {
+			name = "leetcode"
+		}
+		step, ok := parseStep("Open " + name)
+		if !ok || step.Operation != "" || step.Pick != 0 {
+			return nil, false
+		}
+		steps = append(steps, step)
+	}
+	return steps, true
+}
+
+var regexpTaskList = regexp.MustCompile("(?i)^(?:show|list|read|review) (?:my )?(?:pending )?tasks(?: for today)?$")
+
 func parsePlan(command string) ([]desktopStep, bool) {
+	if steps, ok := launchList(command); ok {
+		return steps, true
+	}
 	parts := separator.Split(strings.TrimSpace(command), 6)
 	if len(parts) == 2 && strings.EqualFold(parts[0], "open youtube") && strings.HasPrefix(strings.ToLower(parts[1]), "play ") {
 		if step, ok := parseStep(parts[0] + " and " + parts[1]); ok && step.Pick > 0 {
@@ -165,7 +211,7 @@ func parsePlan(command string) ([]desktopStep, bool) {
 	steps := make([]desktopStep, 0, len(parts))
 	for _, part := range parts {
 		step, ok := parseStep(strings.TrimSpace(part))
-		if !ok || ((step.Operation == "screen" || step.Operation == "vision") && len(parts) != 1) {
+		if !ok || ((step.Operation == "screen" || step.Operation == "vision" || (step.Operation == "task" && (strings.HasPrefix(step.Control, "expense") || step.Control == "prices"))) && len(parts) != 1) {
 			return nil, false
 		}
 		steps = append(steps, step)

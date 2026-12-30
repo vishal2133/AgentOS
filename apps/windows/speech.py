@@ -45,6 +45,49 @@ def emit(state, text=""):
     print(json.dumps({"state": state, "text": text}, ensure_ascii=True), flush=True)
 
 
+
+# Units are 30 ms frames. Only final-quality decoding of captured audio can
+# adjust timing. Caption text and partial route guesses never end a turn.
+FAST_CONTROL = re.compile(
+    r"(?:scroll (?:up|down)|go back|pause|resume|mute|unmute|"
+    r"(?:pause|resume) (?:the )?video|volume (?:up|down)|"
+    r"(?:play|open) the (?:first|second|third|fourth|fifth) one|"
+    r"(?:turn|switch) (?:on|off) (?:the )?(?:captions|subtitles)|"
+    r"what time is it|what(?:'s| is) the time|show my budget)", re.I)
+OPEN_ENDED = re.compile(
+    r"(?:^|[\s,])(?:and|then|or|but|because|if|when|while|with|without|"
+    r"for|to|of|on|in|at|from|by|about|into|the|a|an|my|please open|"
+    r"open|launch|play|search|find|show me|tell me|remind me|set|start|"
+    r"can you|could you|i want|i need|actually|sorry|i mean|uh|um|hmm|"
+    r"plus|minus|times|divided by)$", re.I)
+
+
+def endpoint_frames(base, pause, length, previous_gap, candidate):
+    if pause not in (TURN_PAUSE, WAKE_PAUSE):
+        return base
+    # A speaker who has already paused gets extra room on this turn only.
+    normal = max(base, min(previous_gap + 8, 48) if previous_gap >= 9 else 0)
+    if candidate is None or not candidate.done():
+        return max(normal, 24)
+    if candidate.cancelled() or candidate.exception() or not candidate.result():
+        return normal
+    text, uncertain = candidate.result()
+    text = text.strip()
+    if text.endswith("..."):
+        return max(normal, 50)
+    text = text.rstrip(".!?").strip()
+    if not text:
+        return normal  # wake word by itself
+    if text.endswith((",", ":", "-", "…")) or OPEN_ENDED.search(text):
+        return max(normal, 50)
+    if uncertain:
+        return max(normal, 28)
+    if previous_gap < 9 and length <= 72 and FAST_CONTROL.fullmatch(text):
+        return 10
+    # A launch can be followed by a site, video title or another app.
+    # Leave room for the continuation even when Whisper emitted a period.
+    return max(normal, 24)
+
 def phrase(frames, pause_frames):
     """Keep pre-roll and wait for sustained speech, not a click or short breath."""
     vad = webrtcvad.Vad(2)
@@ -52,7 +95,7 @@ def phrase(frames, pause_frames):
     recent = deque(maxlen=8)
     noise = deque(maxlen=60)
     parts = []
-    quiet = voiced = 0
+    quiet = voiced = previous_gap = 0
     for frame in frames:
         samples = np.frombuffer(frame, dtype="<i2").astype(np.float32)
         level = float(np.sqrt(np.mean(samples * samples)))
@@ -73,6 +116,8 @@ def phrase(frames, pause_frames):
         else:
             parts.append(frame)
             voiced += int(audible)
+            if audible:
+                previous_gap = max(previous_gap, quiet)
             quiet = 0 if audible else quiet + 1
             # Count 30 ms frames, excluding trailing silence. Give longer
             # utterances more room to breathe without delaying short replies.
@@ -91,6 +136,9 @@ def phrase(frames, pause_frames):
                 elif (4 <= quiet < threshold and not speech and level <= floor
                       and voiced >= 8 and frames.candidate is None):
                     frames.speculate(parts, threshold - quiet)
+                if quiet >= 10:
+                    threshold = endpoint_frames(threshold, pause_frames, len(parts) - quiet,
+                                                previous_gap, frames.candidate)
             if quiet >= threshold:
                 break
             if len(parts) >= 800:
@@ -520,7 +568,93 @@ def conversation(model, device, resume):
             return
 
 
+
+def load_recognizer(device="auto"):
+    """Use only installed CUDA libraries. Always keep a CPU path."""
+    from faster_whisper import WhisperModel
+    if device not in ("auto", "cpu", "cuda"):
+        raise ValueError("Invalid speech device")
+    if device != "cpu":
+        try:
+            import ctranslate2
+            if not ctranslate2.get_cuda_device_count():
+                raise RuntimeError("No GPU")
+            lib = Path(os.environ["LOCALAPPDATA"]) / "Programs/Ollama/lib/ollama/cuda_v12"
+            if (lib / "cublas64_12.dll").is_file():
+                # Only this isolated speech process sees the runtime directory.
+                if str(lib) not in os.environ.get("PATH", "").split(os.pathsep):
+                    os.environ["PATH"] = str(lib) + os.pathsep + os.environ.get("PATH", "")
+            gpu = WhisperModel(str(MODEL), device="cuda", compute_type="int8_float16",
+                               local_files_only=True)
+            # Exercise actual kernels, not just driver detection.
+            decode(gpu, np.zeros(RATE, dtype=np.float32), False)
+            return gpu, "cuda"
+        except (RuntimeError, ValueError, OSError, KeyError) as exc:
+            if device == "cuda":
+                raise
+            print("Speech GPU unavailable:", type(exc).__name__, file=sys.stderr)
+    return WhisperModel(str(MODEL), device="cpu", compute_type="int8",
+                        cpu_threads=6, local_files_only=True), "cpu"
+
+
+class LocalRecognizer:
+    """Retry a failed CUDA decode once locally, then stay on CPU for this session."""
+    def __init__(self, device="auto"):
+        self.model, self.device = load_recognizer(device)
+        self.lock = threading.Lock()
+
+    def transcribe(self, audio, **options):
+        with self.lock:
+            try:
+                segments, info = self.model.transcribe(audio, **options)
+                # Whisper defers inference until its segment generator is consumed.
+                return list(segments), info
+            except (RuntimeError, OSError):
+                if self.device != "cuda":
+                    raise
+                print("GPU speech interrupted. Switching to CPU.", file=sys.stderr)
+                self.model, self.device = load_recognizer("cpu")
+                segments, info = self.model.transcribe(audio, **options)
+                return list(segments), info
+
+
+def benchmark():
+    from faster_whisper.audio import decode_audio
+    samples = []
+    for line in sys.stdin.buffer:
+        text, encoded = line.decode("utf-8-sig").strip().split("|", 1)
+        audio = decode_audio(io.BytesIO(base64.b64decode(encoded)), sampling_rate=RATE)
+        samples.append((text, np.pad(audio, (FRAME * 5, FRAME * TURN_PAUSE))))
+    if len(samples) != 30:
+        raise ValueError("Expected 30 synthetic phrases")
+    for device in ("cpu", "cuda"):
+        try:
+            model, _ = load_recognizer(device)
+        except (RuntimeError, OSError, ValueError, KeyError):
+            if device == "cpu":
+                raise
+            print("CUDA unavailable")
+            return
+        decode(model, samples[0][1], False)
+        times, correct, accepted = [], 0, 0
+        def normalize(s):
+            return re.sub(r"[^a-z0-9]", "", s.lower())
+        for expected, audio in samples:
+            start = time.perf_counter()
+            result = decode(model, audio, False)
+            times.append((time.perf_counter() - start) * 1000)
+            if result and normalize(result[0]) == normalize(expected):
+                correct += 1
+                accepted += int(not result[1])
+        print(f"{device} warm decode p50={np.median(times):.0f} ms "
+              f"p95={np.percentile(times, 95):.0f} ms "
+              f"matched={correct}/30 confident matches={accepted}/30", flush=True)
+        del model
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--benchmark"]:
+        benchmark()
+        sys.exit(0)
     if sys.argv[1] == "--devices":
         import sounddevice as sd
         for i, entry in enumerate(sd.query_devices()):
@@ -531,9 +665,9 @@ if __name__ == "__main__":
         resume = Queue(maxsize=1)
         threading.Thread(target=parent_guard, args=(resume,), daemon=True).start()
     try:
-        from faster_whisper import WhisperModel
-        model = WhisperModel(str(MODEL), device="cpu", compute_type="int8",
-                             cpu_threads=6, local_files_only=True)
+        model = LocalRecognizer(os.environ.get("JARVIS_SPEECH_DEVICE", "auto").lower())
+        if sys.argv[1] in ("--check", "--test-mic"):
+            print("Speech device:", model.device, file=sys.stderr, flush=True)
     except Exception:
         emit("model_error")
         sys.exit(1)

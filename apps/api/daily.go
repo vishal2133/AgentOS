@@ -7,6 +7,14 @@ import (
 )
 
 var dailySites = map[string]string{
+	"amazon":        "https://www.amazon.in/",
+	"flipkart":      "https://www.flipkart.com/",
+	"google sheets": "https://docs.google.com/spreadsheets/",
+	"google maps":   "https://www.google.com/maps/",
+	"google travel": "https://www.google.com/travel/",
+	"youtube music": "https://music.youtube.com/",
+	"workouts":      "https://www.youtube.com/results?search_query=home+workout",
+
 	"chess":           "https://www.chess.com/play",
 	"netmirror":       "https://net11.cc/home",
 	"anime":           "https://hianime.lu/homepage",

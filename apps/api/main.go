@@ -16,6 +16,7 @@ import (
 )
 
 func main() {
+	defer nativeControls.close()
 	port := flag.Uint("port", 18080, "local HTTP port")
 	setup := flag.Bool("bootstrap", false, "create the first local operator and exit")
 	flag.Parse()
@@ -49,6 +50,7 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 	if nativeDesktop() != nil {
+		go nativeControls.warm()
 		server.WriteTimeout = 65 * time.Second
 	}
 	os.Unsetenv("GROQ_API_KEY")

@@ -301,6 +301,9 @@ func (a *authAPI) desktopPreview(w http.ResponseWriter, r *http.Request, p princ
 		return
 	}
 	response := map[string]any{"steps": steps, "ticket": a.desktop.reserve(p.sessionHash, steps)}
+	if _, batch := launchList(in.Command); batch {
+		response["batch"] = true
+	}
 	if len(steps) == 1 && steps[0].Operation == "" {
 		response["action"] = steps[0].desktopAction
 	}

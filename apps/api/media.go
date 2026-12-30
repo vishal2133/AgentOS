@@ -3,9 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -109,15 +106,8 @@ func controlMedia(ctx context.Context, control string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	script, err := filepath.Abs("../windows/media.ps1")
-	if err != nil {
-		return "", mediaUnavailable
-	}
-	cmd := exec.CommandContext(ctx, filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-		append([]string{"-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-File", script}, args...)...)
-	cmd.Env = desktopEnvironment()
-	cmd.WaitDelay = time.Second
-	if err := cmd.Run(); err != nil {
+	out, err := nativeControls.call(ctx, "media", control, "", "")
+	if err != nil || string(out) != "done" {
 		if control == "screenshot" || control == "minimize" || control == "restore" || args[0] == "brightness" || args[0] == "brighter" || args[0] == "dimmer" {
 			return "", systemUnavailable
 		}

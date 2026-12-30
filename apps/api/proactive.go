@@ -97,6 +97,9 @@ func (a *authAPI) proactive(w http.ResponseWriter, r *http.Request, p principal)
 			messages = append(messages, summary)
 		}
 	}
+	if notice := a.pollPrices(ctx, p); notice != "" {
+		messages = append(messages, notice)
+	}
 	status := ""
 	if fetchErr != nil && !errors.Is(fetchErr, os.ErrNotExist) {
 		status = "calendar_unavailable"
